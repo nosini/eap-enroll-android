@@ -116,9 +116,10 @@ handling. In summary:
 1. **Setup**: authorized with a short-lived, single-use code (typically
    from a QR code), never a reusable CA token. The server decides the CN,
    lifetime and role and ignores what the app puts in the CSR.
-2. **Renewal authentication**: the app generates a separate EC P-256
-   device key in its own Android Keystore (non-exportable, StrongBox if
-   available, otherwise TEE) with hardware key attestation, and uses its
+2. **Renewal authentication**: the app generates a separate EC P-384
+   device key in its own Android Keystore (non-exportable, in the TEE),
+   or EC P-256 in StrongBox, which usually only has P-256, with hardware
+   key attestation, and uses its
    device certificate for mutual TLS to the enrollment server only. RADIUS
    never trusts it. Each device credential also has an ML-DSA-87 key that
    signs every authenticated request.

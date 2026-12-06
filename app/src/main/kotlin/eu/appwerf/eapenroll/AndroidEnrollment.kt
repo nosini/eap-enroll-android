@@ -30,8 +30,8 @@ import java.util.UUID
 import org.json.JSONObject
 
 /**
- * Device credential keys in the Android Keystore: EC P-256, non-exportable,
- * in StrongBox if the phone has it (StrongBox usually lacks P-384).
+ * Device credential keys in the Android Keystore: EC P-384 in the TEE, EC
+ * P-256 in StrongBox (StrongBox usually only has P-256), non-exportable.
  *
  * With a challenge, the key gets a hardware key attestation, which the
  * server may require. Tried in this order: StrongBox with attestation, TEE
@@ -78,11 +78,15 @@ class AndroidDeviceKeys(private val log: (String) -> Unit = {}) : DeviceKeys {
     }
 
     private fun generate(alias: String, strongBox: Boolean, challenge: ByteArray?) {
+        // StrongBox usually only has P-256; a TEE key is P-384, which the
+        // server requires when it comes with an ML-DSA key.
+        val curve = if (strongBox) "secp256r1" else "secp384r1"
+        val digest = if (strongBox) KeyProperties.DIGEST_SHA256 else KeyProperties.DIGEST_SHA384
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            // SHA-256 for the CSR; NONE because the TLS stack hashes itself
-            // and signs the digest with NONEwithECDSA.
-            .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256)
+            .setAlgorithmParameterSpec(ECGenParameterSpec(curve))
+            // The CSR uses the key's hash; NONE because the TLS stack hashes
+            // itself and signs the digest with NONEwithECDSA.
+            .setDigests(KeyProperties.DIGEST_NONE, digest)
             .setIsStrongBoxBacked(strongBox)
             .apply { challenge?.let { setAttestationChallenge(it) } }
             .build()

@@ -21,9 +21,9 @@ what the app does with them. For automated client-server tests, see
    [key handover](key-handover.md)). After either path the app keeps no
    copy of the key.
 2. **Device credential**: a client certificate for the enrollment server
-   only. Its key is an EC P-256 key in the app's Android Keystore
-   (non-exportable, StrongBox if the phone has it, otherwise the TEE) and
-   never leaves it. RADIUS never trusts it.
+   only. Its key is an EC P-384 key in the app's Android Keystore
+   (non-exportable, in the TEE), or EC P-256 in StrongBox, which usually
+   only has P-256, and never leaves it. RADIUS never trusts it.
 3. **ML-DSA key**: one ML-DSA-87 key per device credential, in the app's
    Android Keystore (TEE; StrongBox has no ML-DSA) and never exported. It
    signs every request made with the credential, binds the signature to
@@ -34,9 +34,11 @@ accepts only client certificates from its device CA, not the Wi-Fi
 certificate from the network's EAP CA, and the app holds no CA
 credentials or reusable secrets.
 
-The device key allows the digests SHA-256 (for the CSR) and NONE: the
-platform TLS stack (Conscrypt) hashes the handshake itself and signs the
-digest with `NONEwithECDSA`.
+The device key allows the digests NONE and SHA-384 for a P-384 key, or
+NONE and SHA-256 for a P-256 key in StrongBox: the CSR is signed with
+`SHA384withECDSA` or `SHA256withECDSA` to match, while the platform TLS
+stack (Conscrypt) hashes the handshake itself and signs the digest with
+`NONEwithECDSA`.
 
 ### ML-DSA keys and request signatures
 

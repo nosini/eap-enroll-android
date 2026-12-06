@@ -5,10 +5,8 @@ import java.io.Closeable
 import java.io.IOException
 import java.math.BigInteger
 import java.net.HttpURLConnection
-import java.net.URL
 import java.security.cert.X509Certificate
 import java.util.Base64
-import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 
 /**
@@ -43,8 +41,8 @@ data class WifiProfile(
  *   resumed by another client, and [close] makes it refuse further
  *   requests. Connections are TLS 1.3 only, where a session can only be
  *   resumed with a ticket from the server, and the server sends none.
- * - Every request asks for `Connection: close`, so no connection stays in
- *   the platform's pool after its answer.
+ * - Every request uses a new connection and asks for `Connection: close`,
+ *   so no connection stays open after its answer.
  * - The credential is offered only on the requests that need it, never on
  *   `cacerts` or `device/simpleenroll`: the server checks a client
  *   certificate in the handshake, and an expired one would fail even the
@@ -55,7 +53,7 @@ class EstClient(
     private val caFingerprint: String,
     private val credential: ClientCredential? = null,
 ) : Closeable {
-    private val base = SetupUri.normalizeServerUrl(serverUrl) + "/.well-known/est/"
+    private val serverUrl = SetupUri.normalizeServerUrl(serverUrl)
     private val anonymous: SSLContext = EstTls.context(caFingerprint, null)
     private val authenticated: SSLContext? = credential?.let { EstTls.context(caFingerprint, it) }
     private val anonymousSockets = EstTls.socketFactory(anonymous)
@@ -154,50 +152,24 @@ class EstClient(
     ): Response? {
         check(!closed) { "This client was closed; its credential may have been replaced" }
         val sockets = if (withCredential) authenticatedSockets ?: anonymousSockets else anonymousSockets
-        val connection = URL(base + path).openConnection() as HttpsURLConnection
-        try {
-            connection.sslSocketFactory = sockets
-            connection.connectTimeout = TIMEOUT_MS
-            connection.readTimeout = TIMEOUT_MS
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.requestMethod = method
-            connection.setRequestProperty("Accept", "*/*")
-            // Not kept alive: a pooled connection keeps the client
-            // certificate of its handshake.
-            connection.setRequestProperty("Connection", "close")
-            bearer?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
-            headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
-            if (body != null) {
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", contentType)
-                connection.setFixedLengthStreamingMode(body.size)
-                connection.outputStream.use { it.write(body) }
-            }
-            val status = connection.responseCode
-            if (status == HttpURLConnection.HTTP_NOT_FOUND && allowNotFound) {
-                return null
-            }
-            if (status !in 200..299) {
-                // Only the first line is used; a large error page mustn't
-                // hide the status and the headers.
-                val text = connection.errorStream?.use { Streams.readPrefix(it, MAX_ERROR_TEXT) }
-                    ?.toString(Charsets.UTF_8)?.lineSequence()?.firstOrNull()?.take(200).orEmpty()
-                // A zero or negative wait is no instruction; the app then
-                // uses its own default.
-                val retryAfter = connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
-                val reason = connection.getHeaderField("Enroll-Error")?.trim()?.takeIf { reasonPattern.matches(it) }
-                throw EstException(status, text.ifEmpty { connection.responseMessage ?: "error" }, retryAfter, reason)
-            }
-            val responseBody = if (status == HttpURLConnection.HTTP_NO_CONTENT) {
-                ByteArray(0)
-            } else {
-                connection.inputStream.use { Streams.readLimited(it, MAX_RESPONSE, "The response") }
-            }
-            return Response(status, connection.contentType, responseBody)
-        } finally {
-            connection.disconnect()
+        val response = EstHttp(serverUrl, sockets).request(
+            method, path, contentType, body, bearer, headers,
+        )
+        if (response.status == HttpURLConnection.HTTP_NOT_FOUND && allowNotFound) {
+            return null
         }
+        if (response.status !in 200..299) {
+            // Only the first line is used; a large error page mustn't hide
+            // the status and the headers.
+            val text = response.body.toString(Charsets.UTF_8).lineSequence().firstOrNull()?.take(200).orEmpty()
+            // A zero or negative wait is no instruction; the app then
+            // uses its own default.
+            val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+            val reason = response.header("Enroll-Error")?.trim()?.takeIf { reasonPattern.matches(it) }
+            throw EstException(response.status, text.ifEmpty { response.reason.ifEmpty { "error" } }, retryAfter, reason)
+        }
+        val responseBody = if (response.status == HttpURLConnection.HTTP_NO_CONTENT) ByteArray(0) else response.body
+        return Response(response.status, response.contentType, responseBody)
     }
 
     private fun certificates(response: Response): List<X509Certificate> {
@@ -213,9 +185,6 @@ class EstClient(
 
     companion object {
         private const val PKCS10 = "application/pkcs10"
-        private const val TIMEOUT_MS = 30_000
-        private const val MAX_RESPONSE = 256 * 1024
-        private const val MAX_ERROR_TEXT = 4096
         private val reasonPattern = Regex("[a-z0-9_]{1,64}")
 
         /** The `Key-Attestation` header: standard base64, one line, of the concatenated DER certificates. */

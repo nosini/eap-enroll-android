@@ -1,6 +1,22 @@
 package eu.appwerf.eapenroll
 
+import java.io.BufferedInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.security.KeyStore
+import java.util.Collections
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -70,5 +86,264 @@ class EstClientTest {
         }
         server.answer = { FakeEstServer.certificates(listOf(issuer.cert)) }
         assertEquals(listOf(issuer.cert), client().wifiCaCertificates())
+    }
+}
+
+/**
+ * HTTP framing that the JDK's HttpsServer doesn't produce: chunked bodies,
+ * bodies read to EOF, interim responses and oversized headers, plus the
+ * proxy handshake and the Host header.
+ */
+class EstHttpTest {
+    private val profile = WifiProfile("Example Net", "radius.example.org", listOf(TestPki.root("RADIUS CA").cert))
+    private val json = Profiles.toJson(profile).toString()
+
+    private fun answer(body: String, headers: String = "", status: String = "200 OK"): String =
+        "HTTP/1.1 $status\r\nContent-Type: application/json\r\n$headers\r\n$body"
+
+    @Test
+    fun decodesChunkedBodies() {
+        RawTlsServer { connection ->
+            connection.readRequest()
+            val first = json.substring(0, 10)
+            val second = json.substring(10)
+            connection.write(
+                answer(
+                    "${Integer.toHexString(first.length)};ext=1\r\n$first\r\n" +
+                        "${Integer.toHexString(second.length)}\r\n$second\r\n" +
+                        "0\r\nX-Trailer: yes\r\n\r\n",
+                    "Transfer-Encoding: chunked\r\n",
+                ),
+            )
+        }.use { server ->
+            assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+            assertTrue(server.requests.single().startsWith("GET /.well-known/est/wifi/profile HTTP/1.1\r\n"))
+        }
+    }
+
+    @Test
+    fun readsContentLengthAndBodiesToEof() {
+        for (headers in listOf("Content-Length: ${json.toByteArray().size}\r\n", "")) {
+            RawTlsServer { connection ->
+                connection.readRequest()
+                connection.write(answer(json, headers))
+            }.use { server ->
+                assertEquals(headers, profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+            }
+        }
+    }
+
+    @Test
+    fun skipsInterimResponsesAndSendsNoBodyOn204() {
+        RawTlsServer { connection ->
+            val request = connection.readRequest()
+            if (request.startsWith("GET ")) {
+                connection.write("HTTP/1.1 100 Continue\r\nX-Interim: yes\r\n\r\n" + answer(json))
+            } else {
+                connection.write("HTTP/1.1 204 No Content\r\n\r\n")
+            }
+        }.use { server ->
+            val client = EstClient(server.url, server.caFingerprint)
+            assertEquals(profile, client.wifiProfile())
+            client.confirmWifi(java.math.BigInteger.ONE)
+        }
+    }
+
+    @Test
+    fun refusesOversizedHeaderSections() {
+        RawTlsServer { connection ->
+            connection.readRequest()
+            val headers = buildString {
+                repeat(70) { append("X-Padding-$it: ${"x".repeat(1000)}\r\n") }
+            }
+            connection.write("HTTP/1.1 200 OK\r\n$headers\r\n")
+        }.use { server ->
+            assertThrows(IOException::class.java) { EstClient(server.url, server.caFingerprint).wifiProfile() }
+        }
+    }
+
+    @Test
+    fun refusesLineBreaksInHeaderValues() {
+        RawTlsServer { connection -> runCatching { connection.readRequest() } }.use { server ->
+            val context = EstTls.context(server.caFingerprint, null)
+            assertThrows(IllegalArgumentException::class.java) {
+                EstHttp(server.url, EstTls.socketFactory(context)).request(
+                    "GET", "wifi/profile", null, null, null,
+                    headers = mapOf("X-Bad" to "value\r\nInjected: yes"),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun hostHeaderCarriesANonDefaultPort() {
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write(answer(json))
+        }.use { server ->
+            assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+            val request = server.requests.single()
+            assertTrue(request, request.contains("\r\nHost: localhost:${server.port}\r\n"))
+        }
+    }
+
+    @Test
+    fun connectsThroughAnHttpProxy() {
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write(answer(json))
+        }.use { server ->
+            HttpProxy(server.port).use { proxy ->
+                val original = ProxySelector.getDefault()
+                try {
+                    ProxySelector.setDefault(object : ProxySelector() {
+                        override fun select(uri: URI): List<Proxy> =
+                            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(InetAddress.getLoopbackAddress(), proxy.port)))
+
+                        override fun connectFailed(uri: URI, address: java.net.SocketAddress, failure: IOException) {}
+                    })
+                    assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+                } finally {
+                    ProxySelector.setDefault(original)
+                }
+                assertEquals(listOf("CONNECT localhost:${server.port} HTTP/1.1"), proxy.connects)
+            }
+        }
+    }
+}
+
+/** A TLS server that writes raw HTTP answers. */
+private class RawTlsServer(private val handler: (Connection) -> Unit) : AutoCloseable {
+    class Connection(
+        val input: InputStream,
+        private val output: OutputStream,
+        private val requests: MutableList<String>,
+    ) {
+        fun write(text: String) {
+            output.write(text.toByteArray(Charsets.ISO_8859_1))
+            output.flush()
+        }
+
+        fun readRequest(): String {
+            val text = StringBuilder()
+            while (true) {
+                val line = readLine(input)
+                text.append(line).append("\r\n")
+                if (line.isEmpty()) {
+                    val request = text.toString()
+                    requests += request
+                    return request
+                }
+            }
+        }
+    }
+
+    private val root = TestPki.root("Raw Root")
+    private val ca = TestPki.intermediate(root, "Raw CA")
+    val caFingerprint: String = Hex.encode(sha256(ca.cert.encoded))
+    private val server: SSLServerSocket
+    val requests: MutableList<String> = Collections.synchronizedList(ArrayList())
+
+    init {
+        val keys = TestPki.keyPair()
+        val leaf = TestPki.leaf(ca, "localhost", keys, serverAuth = true)
+        val password = CharArray(0)
+        val store = KeyStore.getInstance("PKCS12").apply {
+            load(null)
+            setKeyEntry("server", keys.private, password, arrayOf(leaf, ca.cert))
+        }
+        val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            .apply { init(store, password) }.keyManagers
+        val context = SSLContext.getInstance("TLS").apply { init(managers, null, null) }
+        server = context.serverSocketFactory.createServerSocket(
+            0, 50, InetAddress.getLoopbackAddress(),
+        ) as SSLServerSocket
+        server.enabledProtocols = arrayOf("TLSv1.3")
+        Thread {
+            while (!server.isClosed) {
+                try {
+                    val client = server.accept() as SSLSocket
+                    Thread {
+                        client.use {
+                            it.startHandshake()
+                            handler(Connection(BufferedInputStream(it.inputStream), it.outputStream, requests))
+                        }
+                    }.start()
+                } catch (e: Exception) {
+                    if (!server.isClosed) throw e
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    val port: Int get() = server.localPort
+    val url: String get() = "https://localhost:$port"
+
+    override fun close() = server.close()
+}
+
+/** A plain TCP proxy that tunnels CONNECT requests to [targetPort]. */
+private class HttpProxy(private val targetPort: Int) : AutoCloseable {
+    private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+    val connects: MutableList<String> = Collections.synchronizedList(ArrayList())
+
+    init {
+        Thread {
+            while (!server.isClosed) {
+                try {
+                    val client = server.accept()
+                    Thread {
+                        client.use {
+                            val input = client.getInputStream()
+                            connects += readLine(input)
+                            while (readLine(input).isNotEmpty()) {}
+                            client.getOutputStream().apply {
+                                write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray())
+                                flush()
+                            }
+                            Socket(InetAddress.getLoopbackAddress(), targetPort).use { target ->
+                                val up = copy(client.getInputStream(), target.getOutputStream())
+                                val down = copy(target.getInputStream(), client.getOutputStream())
+                                up.join()
+                                down.join()
+                            }
+                        }
+                    }.start()
+                } catch (e: Exception) {
+                    if (!server.isClosed) throw e
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    val port: Int get() = server.localPort
+
+    override fun close() = server.close()
+
+    private fun copy(input: InputStream, output: OutputStream): Thread = Thread {
+        try {
+            val buffer = ByteArray(8192)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                output.write(buffer, 0, n)
+                output.flush()
+            }
+        } catch (_: IOException) {
+        }
+    }.apply { isDaemon = true; start() }
+}
+
+private fun readLine(input: InputStream): String {
+    val out = java.io.ByteArrayOutputStream()
+    while (true) {
+        val value = input.read()
+        if (value < 0) return String(out.toByteArray(), Charsets.ISO_8859_1)
+        if (value == '\n'.code) {
+            val bytes = out.toByteArray()
+            val length = if (bytes.isNotEmpty() && bytes.last() == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+            return String(bytes, 0, length, Charsets.ISO_8859_1)
+        }
+        out.write(value)
     }
 }

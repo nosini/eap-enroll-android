@@ -5,6 +5,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
@@ -23,6 +24,7 @@ import javax.net.ssl.SSLSocketFactory
 internal class EstHttp(
     private val serverUrl: String,
     private val socketFactory: SSLSocketFactory,
+    private val resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
 ) {
     class Response(
         val status: Int,
@@ -93,23 +95,25 @@ internal class EstHttp(
     }
 
     private fun openTls(host: String, port: Int, uri: URI): SSLSocket {
-        val plain = Socket()
-        try {
-            plain.soTimeout = TIMEOUT_MS
-            val proxy = ProxySelector.getDefault()?.select(uri)?.firstOrNull()
-            if (proxy?.type() == Proxy.Type.HTTP) {
-                val given = proxy.address() as? InetSocketAddress
-                    ?: throw IOException("The HTTP proxy has no network address")
-                // Android's ProxySelector gives the proxy unresolved, even
-                // an IP literal, and Socket.connect() refuses that.
-                val address = if (given.isUnresolved) InetSocketAddress(given.hostString, given.port) else given
-                plain.connect(address, TIMEOUT_MS)
-                plain.soTimeout = TIMEOUT_MS
-                connectThroughProxy(plain, host, port)
-            } else {
-                plain.connect(InetSocketAddress(host, port), TIMEOUT_MS)
-                plain.soTimeout = TIMEOUT_MS
+        val proxy = ProxySelector.getDefault()?.select(uri)?.firstOrNull()
+        val plain = if (proxy?.type() == Proxy.Type.HTTP) {
+            val given = proxy.address() as? InetSocketAddress
+                ?: throw IOException("The HTTP proxy has no network address")
+            // Android's ProxySelector gives the proxy unresolved, even an
+            // IP literal: resolve it, trying every address.
+            val socket = connect(given.hostString, given.port)
+            try {
+                socket.soTimeout = TIMEOUT_MS
+                connectThroughProxy(socket, host, port)
+                socket
+            } catch (e: Exception) {
+                runCatching { socket.close() }
+                throw e
             }
+        } else {
+            connect(host, port)
+        }
+        try {
             // The plain socket is passed on so SNI and the handshake
             // session's peerHost are the host connected to: the pinned trust
             // manager checks the server certificate against it.
@@ -121,6 +125,29 @@ internal class EstHttp(
             runCatching { plain.close() }
             throw e
         }
+    }
+
+    /**
+     * Connects to [host]:[port], trying every address it resolves to in
+     * order with a new socket per attempt. If all fail, the last error is
+     * thrown with the earlier ones added as suppressed.
+     */
+    private fun connect(host: String, port: Int): Socket {
+        val failures = ArrayList<IOException>()
+        for (address in resolve(host)) {
+            val socket = Socket()
+            try {
+                socket.soTimeout = TIMEOUT_MS
+                socket.connect(InetSocketAddress(address, port), TIMEOUT_MS)
+                socket.soTimeout = TIMEOUT_MS
+                return socket
+            } catch (e: IOException) {
+                runCatching { socket.close() }
+                failures += e
+            }
+        }
+        if (failures.isEmpty()) throw IOException("The server has no address: $host")
+        throw failures.last().apply { failures.dropLast(1).forEach { addSuppressed(it) } }
     }
 
     /** Sends CONNECT and reads the proxy's answer headers; the connection must be 2xx. */

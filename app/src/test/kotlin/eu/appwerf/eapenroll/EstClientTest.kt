@@ -188,6 +188,24 @@ class EstHttpTest {
     }
 
     @Test
+    fun triesEveryAddressOfTheServer() {
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write(answer(json))
+        }.use { server ->
+            val context = EstTls.context(server.caFingerprint, null)
+            // Nothing listens on the first address; the second one is the server.
+            val http = EstHttp(server.url, EstTls.socketFactory(context)) { host ->
+                assertEquals("localhost", host)
+                arrayOf(InetAddress.getByName("127.0.0.2"), InetAddress.getLoopbackAddress())
+            }
+            val response = http.request("GET", "wifi/profile", null, null, null)
+            assertEquals(200, response.status)
+            assertEquals(profile, Profiles.parse(response.body))
+        }
+    }
+
+    @Test
     fun connectsThroughAnHttpProxy() {
         RawTlsServer { connection ->
             connection.readRequest()

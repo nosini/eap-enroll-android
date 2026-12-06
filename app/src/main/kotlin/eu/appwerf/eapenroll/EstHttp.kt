@@ -113,16 +113,21 @@ internal class EstHttp(
         } else {
             connect(host, port)
         }
+        var tls: SSLSocket? = null
         try {
             // The plain socket is passed on so SNI and the handshake
             // session's peerHost are the host connected to: the pinned trust
             // manager checks the server certificate against it.
-            val tls = socketFactory.createSocket(plain, host, port, true) as SSLSocket
+            tls = socketFactory.createSocket(plain, host, port, true) as SSLSocket
             tls.soTimeout = TIMEOUT_MS
             tls.startHandshake()
             return tls
         } catch (e: Exception) {
-            runCatching { plain.close() }
+            // Close the TLS socket when it exists: with autoClose it closes
+            // the plain one too. Closing only the plain one would leave the
+            // TLS object to a finalizer, which on Android is a native
+            // Conscrypt socket.
+            runCatching { (tls ?: plain).close() }
             throw e
         }
     }

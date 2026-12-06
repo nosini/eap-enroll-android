@@ -206,6 +206,29 @@ class EstHttpTest {
     }
 
     @Test
+    fun aFailedTlsHandshakeThrows() {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            Thread {
+                runCatching {
+                    server.accept().use { socket ->
+                        // Not a TLS ServerHello.
+                        socket.getOutputStream().apply {
+                            write("this is not TLS\r\n\r\n".toByteArray())
+                            flush()
+                        }
+                        socket.getInputStream().read()
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+            val context = EstTls.context("ab".repeat(32), null)
+            val http = EstHttp("https://localhost:${server.localPort}", EstTls.socketFactory(context))
+            assertThrows(IOException::class.java) {
+                http.request("GET", "wifi/profile", null, null, null)
+            }
+        }
+    }
+
+    @Test
     fun connectsThroughAnHttpProxy() {
         RawTlsServer { connection ->
             connection.readRequest()

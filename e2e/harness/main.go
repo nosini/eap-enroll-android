@@ -236,6 +236,8 @@ func main() {
 	appPackage := flag.String("app-package", "eu.appwerf.eapenroll", "with -attestation-roots: the app's package name the attestation must name")
 	requireMLDSA := flag.Bool("require-ml-dsa-key", false, "refuse device credentials without an ML-DSA key (needs a phone that can make one)")
 	var appSigningCerts stringList
+	var verifiedBootKeys stringList
+	flag.Var(&verifiedBootKeys, "verified-boot-key", "with -attestation-roots: hex verified-boot key accepted with SelfSigned boot, such as GrapheneOS's (repeatable)")
 	flag.Var(&appSigningCerts, "app-signing-cert", "with -attestation-roots: SHA-256 of the app's signing certificate in hex, colons allowed (repeatable; required)")
 	flag.Parse()
 	if *dir == "" || *bin == "" {
@@ -323,6 +325,9 @@ func main() {
 			"status_url":        serveStatusList(setupCA),
 			"app_package":       *appPackage,
 			"app_signing_certs": certs,
+		}
+		if len(verifiedBootKeys) > 0 {
+			cfg["key_attestation"].(map[string]any)["verified_boot_keys"] = []string(verifiedBootKeys)
 		}
 	}
 	config := write(d, "config.json", string(must(json.MarshalIndent(cfg, "", "  "))))

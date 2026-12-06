@@ -34,7 +34,8 @@ For a phone test, run the harness by hand and reach it through
 ```sh
 build/e2e/e2e-harness -dir build/e2e/phone -eap-enroll /path/to/eap-enroll \
   -public-port 8443 [-device-ttl 1h] [-wifi-ttl 2h] [-require-ml-dsa-key] \
-  [-attestation-roots /path/to/attestation-roots.pem -app-signing-cert SHA256]
+  [-attestation-roots /path/to/attestation-roots.pem -app-signing-cert SHA256
+   [-verified-boot-key HEX]]
 ```
 
 - `-attestation-roots`: the server requires Android key attestation,
@@ -50,6 +51,10 @@ build/e2e/e2e-harness -dir build/e2e/phone -eap-enroll /path/to/eap-enroll \
   `-app-package` (default `eu.appwerf.eapenroll`; a debug build is
   `eu.appwerf.eapenroll.debug`) is the package name the
   attestation must name.
+- `-verified-boot-key` (with `-attestation-roots`, repeatable): a hex
+  verified-boot key the server accepts with `SelfSigned` boot, such as
+  GrapheneOS's for the phone. Without it, such a phone gets `403
+  attestation_refused`; the server log names the phone's key.
 - `-device-ttl`: device credential lifetime (default `8760h`, at least
   `1h`), so a renewal comes due within the test.
 - `-wifi-ttl`: Wi-Fi certificate lifetime (default `1440h`, at least `1h`).

@@ -171,8 +171,7 @@ proxy connects directly.
 The JVM unit tests can't export TLS keying material, so they inject a fixed
 exporter and a fake ML-DSA implementation and check the message layout,
 headers and server-side proof. The real binding to a TLS connection and
-the Keystore algorithm are covered only by the phone test in
-`PHONE-TESTS.local.md`.
+the Keystore algorithm are covered by testing on a phone.
 
 ## Server side
 

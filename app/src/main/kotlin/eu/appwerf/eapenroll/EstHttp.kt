@@ -96,22 +96,26 @@ internal class EstHttp(
 
     private fun openTls(host: String, port: Int, uri: URI): SSLSocket {
         val proxy = ProxySelector.getDefault()?.select(uri)?.firstOrNull()
-        val plain = if (proxy?.type() == Proxy.Type.HTTP) {
-            val given = proxy.address() as? InetSocketAddress
-                ?: throw IOException("The HTTP proxy has no network address")
-            // Android's ProxySelector gives the proxy unresolved, even an
-            // IP literal: resolve it, trying every address.
-            val socket = connect(given.hostString, given.port)
-            try {
-                socket.soTimeout = TIMEOUT_MS
-                connectThroughProxy(socket, host, port)
-                socket
-            } catch (e: Exception) {
-                runCatching { socket.close() }
-                throw e
-            }
-        } else {
+        val plain = if (proxy == null) {
             connect(host, port)
+        } else when (proxy.type()) {
+            Proxy.Type.SOCKS -> connectThroughSocks(proxy, host, port)
+            Proxy.Type.HTTP -> {
+                val given = proxy.address() as? InetSocketAddress
+                    ?: throw IOException("The HTTP proxy has no network address")
+                // Android's ProxySelector gives the proxy unresolved, even an
+                // IP literal: resolve it, trying every address.
+                val socket = connect(given.hostString, given.port)
+                try {
+                    socket.soTimeout = TIMEOUT_MS
+                    connectThroughProxy(socket, host, port)
+                    socket
+                } catch (e: Exception) {
+                    runCatching { socket.close() }
+                    throw e
+                }
+            }
+            else -> connect(host, port)
         }
         var tls: SSLSocket? = null
         try {
@@ -155,6 +159,20 @@ internal class EstHttp(
         throw failures.last().apply { failures.dropLast(1).forEach { addSuppressed(it) } }
     }
 
+    /** Connects through a SOCKS proxy; the proxy resolves the target host. */
+    private fun connectThroughSocks(proxy: Proxy, host: String, port: Int): Socket {
+        val socket = Socket(proxy)
+        try {
+            socket.soTimeout = TIMEOUT_MS
+            socket.connect(InetSocketAddress.createUnresolved(host, port), TIMEOUT_MS)
+            socket.soTimeout = TIMEOUT_MS
+            return socket
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            throw e
+        }
+    }
+
     /** Sends CONNECT and reads the proxy's answer headers; the connection must be 2xx. */
     private fun connectThroughProxy(socket: Socket, host: String, port: Int) {
         val target = "${authorityHost(host)}:$port"
@@ -180,13 +198,16 @@ internal class EstHttp(
         var status: Int
         var reason: String
         var responseHeaders: Map<String, String>
+        var interim = 0
         while (true) {
             val statusLine = readLine(input, MAX_LINE)
             status = parseStatus(statusLine) ?: throw IOException("Bad HTTP status line: $statusLine")
             reason = statusLine.substringAfter(' ', "").substringAfter(' ', "")
             responseHeaders = readHeaders(input)
-            // 1xx are interim: the real answer follows.
+            // 1xx are interim, except 101: the real answer follows.
+            if (status == 101) throw IOException("Unexpected 101 Switching Protocols")
             if (status !in 100..199) break
+            if (++interim > 10) throw IOException("Too many interim HTTP responses")
         }
 
         if (method == "HEAD" || status == 204 || status == 304) {
@@ -194,16 +215,12 @@ internal class EstHttp(
         }
         val transferEncoding = responseHeaders["transfer-encoding"]
         val bodyInput: InputStream = when {
+            // Chunked wins over Content-Length when both are present.
             transferEncoding?.split(',')?.any { it.trim().equals("chunked", ignoreCase = true) } == true ->
                 ChunkedInputStream(input)
             else -> {
-                val length = responseHeaders["content-length"]?.trim()?.toLongOrNull()
-                if (length != null) {
-                    if (length < 0) throw IOException("Negative Content-Length")
-                    LengthInputStream(input, length)
-                } else {
-                    input
-                }
+                val length = responseHeaders["content-length"]?.toLong()
+                if (length != null) LengthInputStream(input, length) else input
             }
         }
         val body = if (status in 200..299) {
@@ -228,8 +245,25 @@ internal class EstHttp(
             if (colon <= 0) throw IOException("Bad HTTP header line: $line")
             val name = line.substring(0, colon).trim().lowercase()
             val value = line.substring(colon + 1).trim()
-            // Header names are case-insensitive; the first value wins.
-            headers.putIfAbsent(name, value)
+            // Header names are case-insensitive. Content-Length must agree
+            // with itself; Transfer-Encoding lines are combined. Other
+            // headers keep the first value.
+            when (name) {
+                "content-length" -> {
+                    val length = value.toLongOrNull()
+                        ?: throw IOException("Bad Content-Length: $value")
+                    if (length < 0) throw IOException("Negative Content-Length")
+                    val previous = headers[name]
+                    if (previous != null && previous != length.toString()) {
+                        throw IOException("Conflicting Content-Length headers")
+                    }
+                    headers[name] = length.toString()
+                }
+                "transfer-encoding" -> {
+                    headers[name] = headers[name]?.let { "$it, $value" } ?: value
+                }
+                else -> headers.putIfAbsent(name, value)
+            }
         }
     }
 

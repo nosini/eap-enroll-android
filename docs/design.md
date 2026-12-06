@@ -164,8 +164,9 @@ exporter exists only after the handshake and the signature must be written
 after it. The client still opens one connection per request and asks for
 `Connection: close`, so no connection from an old credential can be
 reused. Proxy handling is explicit: `ProxySelector` is asked for the
-server URI, an HTTP proxy gets a `CONNECT` tunnel, and anything else
-connects directly.
+server URI, an HTTP proxy gets a `CONNECT` tunnel, a SOCKS proxy gets a
+SOCKS connection (the proxy resolves the target host), and a direct or no
+proxy connects directly.
 
 The JVM unit tests can't export TLS keying material, so they inject a fixed
 exporter and a fake ML-DSA implementation and check the message layout,

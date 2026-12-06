@@ -15,12 +15,17 @@ need device management, a work profile or Google Play services.
   the new one has connected.
 - The phone authenticates to the server with a key in its secure hardware
   (StrongBox or the TEE), with hardware key attestation.
+- A second, post-quantum key per device credential (ML-DSA-87), in the
+  phone's TEE, signs every request to the server. It needs Android 17 QPR1
+  or later.
 - A manual mode for any CA: the app makes the key and a certificate
   request (CSR) to be signed by the CA, and imports the certificate.
 
 ## Requirements
 
 - Android 12 or later.
+- For the ML-DSA request key: Android 17 QPR1 or later. On older Android
+  the app still enrolls and renews while the server doesn't require it.
 - A Wi-Fi network with EAP-TLS (WPA2-Enterprise or WPA3-Enterprise).
 - For enrollment and renewal: an eap-enroll-server for the network.
   Without one, use [manual setup](#manual-setup).
@@ -93,8 +98,14 @@ thirds of its lifetime (for example after eight months of a year). If the phone
 misses that, for example because it was off for months, the credential
 expires and the phone needs a new setup link.
 
-The main screen shows whether everything is in order and the details of
-both certificates. A notification warns if a certificate is close to
+Each device credential also has an ML-DSA-87 key, kept with it in the
+phone's TEE. Every request that uses the credential is signed with that
+key. A renewal makes a new one, and a credential issued without one is
+renewed early to add it once the phone can make it.
+
+The main screen shows whether everything is in order, the details of both
+certificates, and where the device's ML-DSA key lives (`TEE, attested`)
+or `none` on a phone or app that can't make one. A notification warns if a certificate is close to
 expiring and renewal hasn't worked, or if the server has refused the
 phone.
 
@@ -188,6 +199,15 @@ The app authenticates to the enrollment server with a separate device
 credential, whose key stays in the phone's StrongBox or TEE. RADIUS never
 accepts that credential, and the server can require proof by hardware key
 attestation that the key is really in secure hardware.
+
+A device credential also has an ML-DSA-87 key in the phone's TEE, and every
+request made with the credential carries a signature from it. The
+signature also covers a value exported from that TLS connection, so it
+can't be replayed, and a stolen EC key alone isn't enough to use the
+credential. ML-DSA keys need Android 17 QPR1 or later. A server can require
+them; a phone that can't make one then needs a new setup link once it can.
+A server that doesn't require them yet accepts the credential and the app
+adds the key at an early renewal.
 
 More detail:
 

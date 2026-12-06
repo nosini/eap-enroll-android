@@ -89,6 +89,8 @@
     <string name="detail_wifi_cert">Wi-Fi certificate</string>
     <string name="detail_wifi_key">Wi-Fi key</string>
     <string name="detail_device_cert">Enrollment credential</string>
+    <string name="detail_ml_dsa_key">ML-DSA key</string>
+    <string name="ml_dsa_key_none">none</string>
     <string name="detail_server">Enrollment server</string>
     <string name="detail_last_check">Last successful check</string>
     <string name="detail_last_error">Last error</string>

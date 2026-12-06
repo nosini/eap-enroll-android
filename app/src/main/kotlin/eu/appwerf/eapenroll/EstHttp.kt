@@ -122,7 +122,7 @@ internal class EstHttp(
 
     /** Sends CONNECT and reads the proxy's answer headers; the connection must be 2xx. */
     private fun connectThroughProxy(socket: Socket, host: String, port: Int) {
-        val target = authority(host, port)
+        val target = "${authorityHost(host)}:$port"
         val request = "CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
         BufferedOutputStream(socket.outputStream).apply {
             write(request)
@@ -206,9 +206,13 @@ internal class EstHttp(
     }
 
     private fun authority(host: String, port: Int): String {
-        val bare = host.removeSurrounding("[", "]")
-        val name = if (bare.contains(':')) "[$bare]" else bare
+        val name = authorityHost(host)
         return if (port == 443) name else "$name:$port"
+    }
+
+    private fun authorityHost(host: String): String {
+        val bare = host.removeSurrounding("[", "]")
+        return if (bare.contains(':')) "[$bare]" else bare
     }
 
     private fun checkHeader(name: String, value: String) {

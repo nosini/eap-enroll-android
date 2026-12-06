@@ -120,7 +120,8 @@ handling. In summary:
    device key in its own Android Keystore (non-exportable, StrongBox if
    available, otherwise TEE) with hardware key attestation, and uses its
    device certificate for mutual TLS to the enrollment server only. RADIUS
-   never trusts it.
+   never trusts it. Each device credential also has an ML-DSA-87 key that
+   signs every authenticated request.
 3. **Renewal**: a daily JobScheduler job starts renewing at 2/3 of each
    certificate's lifetime. Every Wi-Fi renewal generates a new key: a
    software key can't be reused after Wi-Fi imports it, and the KeyChain
@@ -134,6 +135,42 @@ handling. In summary:
 Certificate lifetimes stay long (months, not days). A phone with an
 expired certificate can only renew over another network, and revocation is
 handled by the CRL and the users file.
+
+## ML-DSA request signatures
+
+A device credential is an EC client certificate, because Android's TLS
+stack can't present an ML-DSA client certificate and StrongBox has no
+ML-DSA. To keep a copied EC key from being enough to use the credential,
+every credential also gets a second, post-quantum key: ML-DSA-87 in the
+Keystore TEE (Android 17 QPR1, API 37). It has purpose SIGN and digest
+NONE, and its Keystore chain is registered with the credential in
+`ML-DSA-Key`, with a proof in `ML-DSA-Key-Proof`.
+
+Every authenticated request carries an `ML-DSA-Signature` over the method,
+path, body, the client certificate and a value exported from the TLS
+connection ([RFC 8446, section 7.5](https://www.rfc-editor.org/rfc/rfc8446#section-7.5)).
+The exporter makes the signature specific to that connection: it can't be
+replayed on another one, and a forged server certificate gets a different
+value. A renewal signs with the old credential's key and proves the new
+key over the same message, so the renewed credential works only with the
+new key; the app keeps each credential and its key together and deletes
+them together.
+
+The app uses a small HTTP/1.1 client over an `SSLSocket` it opens itself
+(`EstHttp`), not `HttpsURLConnection` or the platform's pooled client.
+Headers must be final before `HttpsURLConnection` connects, but the
+exporter exists only after the handshake and the signature must be written
+after it. The client still opens one connection per request and asks for
+`Connection: close`, so no connection from an old credential can be
+reused. Proxy handling is explicit: `ProxySelector` is asked for the
+server URI, an HTTP proxy gets a `CONNECT` tunnel, and anything else
+connects directly.
+
+The JVM unit tests can't export TLS keying material, so they inject a fixed
+exporter and a fake ML-DSA implementation and check the message layout,
+headers and server-side proof. The real binding to a TLS connection and
+the Keystore algorithm are covered only by the phone test in
+`PHONE-TESTS.local.md`.
 
 ## Server side
 
@@ -157,7 +194,7 @@ CA.
 - Connections to the enrollment server use TLS 1.3 only, with a pinned CA
   fingerprint and hostname verification inside the handshake.
 - The app holds no CA/OpenBao credentials and no long-lived secrets other
-  than its hardware-backed device key.
+  than its hardware-backed device and ML-DSA keys.
 - The enrollment server and Wi-Fi are separate trust domains: RADIUS never
   trusts the device credential, and a Wi-Fi certificate cannot enroll a
   new device.

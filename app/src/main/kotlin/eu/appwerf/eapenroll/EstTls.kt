@@ -21,7 +21,12 @@ import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
 /** A client certificate and its key, for mutual TLS with the enrollment server. */
-class ClientCredential(val privateKey: PrivateKey, val chain: List<X509Certificate>) {
+class ClientCredential(
+    val privateKey: PrivateKey,
+    val chain: List<X509Certificate>,
+    /** Signs the credential's requests with its ML-DSA key, if the credential has one. */
+    val mlDsa: MlDsaSigner? = null,
+) {
     init {
         require(chain.isNotEmpty()) { "Empty certificate chain" }
     }

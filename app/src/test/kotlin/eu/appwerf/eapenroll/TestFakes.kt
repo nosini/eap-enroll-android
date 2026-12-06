@@ -11,6 +11,7 @@ import java.security.KeyPair
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PublicKey
+import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.security.spec.X509EncodedKeySpec
@@ -70,6 +71,76 @@ class MemoryKeys : DeviceKeys {
 
     override fun deleteOthers(keep: Set<String>) {
         (keys.keys - keep).forEach(::delete)
+    }
+}
+
+/**
+ * ML-DSA keys in memory. The "public key" in the chain is the key's secret,
+ * so a test server can check a proof; signatures are a deterministic 4627
+ * bytes derived from that secret and SHA-512 of the message.
+ */
+class MemoryMlDsaKeys : MlDsaKeys {
+    private class Key(val secret: ByteArray)
+
+    private val keys = LinkedHashMap<String, Key>()
+
+    /** Every challenge passed to [create], in order. */
+    val challenges = ArrayList<ByteArray>()
+
+    /** Every alias made, in order, including deleted ones. */
+    val created = ArrayList<String>()
+
+    /** Every alias passed to [delete], whether it existed or not. */
+    val deleted = ArrayList<String>()
+
+    /** Thrown by [create] instead of making a key, like a Keystore that fails. */
+    var createFailure: Exception? = null
+
+    /** Whether [chain] looks attested (a second certificate); it changes no signature. */
+    var attest = true
+
+    private var next = 0
+
+    override fun create(challenge: ByteArray): String {
+        createFailure?.let { throw it }
+        val alias = "mldsa-${next++}"
+        keys[alias] = Key(ByteArray(64).also(SecureRandom()::nextBytes))
+        challenges += challenge.copyOf()
+        created += alias
+        return alias
+    }
+
+    override fun chain(alias: String): List<ByteArray> {
+        val key = keys[alias] ?: throw MissingDeviceKeyException(alias)
+        return listOf(key.secret.copyOf()) + if (attest) listOf(ATTESTATION_ROOT) else emptyList()
+    }
+
+    override fun sign(alias: String, message: ByteArray): ByteArray {
+        val key = keys[alias] ?: throw MissingDeviceKeyException(alias)
+        return signature(key.secret, message)
+    }
+
+    override fun delete(alias: String) {
+        deleted += alias
+        keys.remove(alias)
+    }
+
+    override fun deleteOthers(keep: Set<String>) {
+        (keys.keys - keep).forEach(::delete)
+    }
+
+    /** The secret a test server needs to check this key's signatures. */
+    fun secret(alias: String): ByteArray? = keys[alias]?.secret
+
+    fun exists(alias: String): Boolean = alias in keys
+
+    companion object {
+        private val ATTESTATION_ROOT = "fake-mldsa-attestation-root".toByteArray()
+
+        fun signature(secret: ByteArray, message: ByteArray): ByteArray {
+            val digest = MessageDigest.getInstance("SHA-512").digest(secret + message)
+            return ByteArray(4627) { digest[it % digest.size] }
+        }
     }
 }
 
@@ -241,6 +312,20 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
     @Volatile
     var answer: (Request) -> Answer = { Answer(500, "no answer configured") }
 
+    /** The exporter value the client should use, when tests set [mlDsaKeys]. */
+    @Volatile
+    var exporter: ByteArray = ByteArray(32) { 0x42 }
+
+    /** When set, checks ML-DSA headers; the problems are collected in [mlDsaProblems]. */
+    @Volatile
+    var mlDsaKeys: MemoryMlDsaKeys? = null
+
+    /** The secret of the credential a request is signed with, or null when it has no ML-DSA key. */
+    @Volatile
+    var mlDsaSecret: ((Request) -> ByteArray?)? = null
+
+    val mlDsaProblems: MutableList<String> = Collections.synchronizedList(ArrayList())
+
     private val server: HttpsServer = HttpsServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
         val keys = TestPki.keyPair()
         val leaf = TestPki.leaf(ca, hostName, keys, serverAuth = true)
@@ -271,6 +356,7 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
                 exchange.requestBody.readBytes(),
             )
             requests += request
+            verifyMlDsa(request)
             val reply = answer(request)
             reply.headers.forEach { (name, value) -> exchange.responseHeaders.add(name, value) }
             if (!exchange.responseHeaders.containsKey("Content-Type")) {
@@ -285,6 +371,60 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
     }
 
     val url: String = "https://localhost:${server.address.port}"
+
+    /**
+     * Checks the ML-DSA headers as the real server does, with [exporter] and
+     * the client certificate from the handshake. The credential's secret
+     * comes from [mlDsaSecret]; a new key's proof is checked against the
+     * secret in its chain.
+     */
+    private fun verifyMlDsa(request: Request) {
+        if (mlDsaKeys == null) return
+        val message = RequestSignature.message(
+            exporter,
+            request.clientCertificate?.encoded,
+            request.body,
+            request.method,
+            "/.well-known/est/${request.path}",
+        )
+        val keyHeader = request.headers["ml-dsa-key"]
+        if (keyHeader != null) {
+            try {
+                val chain = Base64.getDecoder().decode(keyHeader)
+                if (chain.size < 64) {
+                    mlDsaProblems += "ML-DSA-Key is too short"
+                } else {
+                    val secret = chain.copyOfRange(0, 64)
+                    val proof = request.headers["ml-dsa-key-proof"]
+                    if (proof == null) {
+                        mlDsaProblems += "ML-DSA-Key without a proof"
+                    } else {
+                        val expected = MemoryMlDsaKeys.signature(secret, message)
+                        if (!MessageDigest.isEqual(expected, Base64.getDecoder().decode(proof))) {
+                            mlDsaProblems += "ML-DSA-Key-Proof does not verify"
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                mlDsaProblems += "ML-DSA-Key headers: ${e.message}"
+            }
+        } else if (request.headers["ml-dsa-key-proof"] != null) {
+            mlDsaProblems += "ML-DSA-Key-Proof without a key"
+        }
+
+        val secret = mlDsaSecret?.invoke(request)
+        val signature = request.headers["ml-dsa-signature"]
+        when {
+            secret != null && signature == null -> mlDsaProblems += "${request.path} has no ML-DSA-Signature"
+            secret == null && signature != null -> mlDsaProblems += "${request.path} has an unexpected ML-DSA-Signature"
+            secret != null && signature != null -> {
+                val expected = MemoryMlDsaKeys.signature(secret, message)
+                if (!MessageDigest.isEqual(expected, Base64.getDecoder().decode(signature))) {
+                    mlDsaProblems += "${request.path} has a wrong ML-DSA-Signature"
+                }
+            }
+        }
+    }
 
     /** Records client certificates, then checks them against [ca] (validity, chain, client auth). */
     private class DeviceClients(ca: TestPki.Issuer, private val seen: MutableList<X509Certificate>) : X509TrustManager {

@@ -5,9 +5,11 @@ import java.io.Closeable
 import java.io.IOException
 import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.Base64
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 
 /**
  * An error answer from the enrollment server. [message] is the server's
@@ -20,6 +22,70 @@ class EstException(
     val retryAfterSeconds: Long? = null,
     val reason: String? = null,
 ) : IOException("HTTP $status${reason?.let { " ($it)" }.orEmpty()}: $message")
+
+/** Signs a request signature message (the server's `signedMessage`) with an ML-DSA key. */
+fun interface MlDsaSigner {
+    fun sign(message: ByteArray): ByteArray
+}
+
+/** A new ML-DSA key registered with a device credential: its chain and its signer. */
+class NewMlDsaKey(val chain: List<ByteArray>, val signer: MlDsaSigner)
+
+/** Exports the TLS keying material that binds a request signature to its connection. */
+fun interface TlsExporter {
+    /** The 32-byte exporter for the request signature label, once the handshake is done. */
+    fun export(socket: SSLSocket): ByteArray
+}
+
+/** Exports the value with Android's `SSLSockets`, available from minSdk 31. */
+val AndroidTlsExporter = TlsExporter { socket ->
+    if (!android.net.ssl.SSLSockets.isSupportedSocket(socket)) {
+        throw IOException("This TLS socket can't export keying material")
+    }
+    val value = android.net.ssl.SSLSockets.exportKeyingMaterial(
+        socket,
+        RequestSignature.EXPORTER_LABEL,
+        ByteArray(0),
+        RequestSignature.EXPORTER_LENGTH,
+    ) ?: throw IOException("The TLS socket returned no exported keying material")
+    if (value.size != RequestSignature.EXPORTER_LENGTH) {
+        throw IOException("The TLS exporter returned ${value.size} bytes, not ${RequestSignature.EXPORTER_LENGTH}")
+    }
+    value
+}
+
+/** The message a request signature covers (the server's docs/protocol.md, "Signing a request"). */
+object RequestSignature {
+    const val EXPORTER_LABEL = "EXPORTER-eap-enroll-request-signature"
+    const val EXPORTER_LENGTH = 32
+    private const val LABEL = "eap-enroll request signature v1"
+    private const val SHA256_LENGTH = 32
+
+    /**
+     * The signed bytes: the label and a zero byte, the exporter, SHA-256 of
+     * the client certificate DER (zeros if none was presented), SHA-256 of
+     * the body as sent, then the method and path. [path] is the endpoint's
+     * full path, e.g. `/.well-known/est/wifi/simpleenroll`.
+     */
+    fun message(
+        exporter: ByteArray,
+        clientCertificate: ByteArray?,
+        body: ByteArray?,
+        method: String,
+        path: String,
+    ): ByteArray {
+        require(exporter.size == EXPORTER_LENGTH) { "The TLS exporter must be $EXPORTER_LENGTH bytes" }
+        val certHash = clientCertificate?.let(::sha256) ?: ByteArray(SHA256_LENGTH)
+        return LABEL.toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(0) +
+            exporter +
+            certHash +
+            sha256(body ?: ByteArray(0)) +
+            "$method $path".toByteArray(Charsets.US_ASCII)
+    }
+
+    private fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
+}
 
 /** The Wi-Fi network the certificates are for, from `wifi/profile`. */
 data class WifiProfile(
@@ -52,6 +118,7 @@ class EstClient(
     serverUrl: String,
     private val caFingerprint: String,
     private val credential: ClientCredential? = null,
+    private val exporter: TlsExporter = AndroidTlsExporter,
 ) : Closeable {
     private val serverUrl = SetupUri.normalizeServerUrl(serverUrl)
     private val anonymous: SSLContext = EstTls.context(caFingerprint, null)
@@ -67,18 +134,36 @@ class EstClient(
      * one-time [code]. [attestation] is the key's attestation chain (DER,
      * leaf first), generated with SHA-256 of [code] as the challenge.
      */
-    fun enrollDevice(code: String, csr: ByteArray, attestation: List<ByteArray>? = null): List<X509Certificate> =
+    fun enrollDevice(
+        code: String,
+        csr: ByteArray,
+        attestation: List<ByteArray>? = null,
+        mlDsa: NewMlDsaKey? = null,
+    ): List<X509Certificate> =
         certificates(
-            post("device/simpleenroll", PKCS10, encodeCsr(csr), bearer = code, headers = attestationHeaders(attestation), withCredential = false),
+            post(
+                "device/simpleenroll", PKCS10, encodeCsr(csr), bearer = code,
+                headers = attestationHeaders(attestation), withCredential = false, newMlDsa = mlDsa,
+            ),
         )
 
     /**
      * New device credential; authenticated with the current one.
      * [attestation] is the new key's attestation chain, generated with
      * SHA-256 of the current credential's certificate as the challenge.
+     * [mlDsa] is the new ML-DSA key registered with the credential.
      */
-    fun reenrollDevice(csr: ByteArray, attestation: List<ByteArray>? = null): List<X509Certificate> =
-        certificates(post("device/simplereenroll", PKCS10, encodeCsr(csr), headers = attestationHeaders(attestation)))
+    fun reenrollDevice(
+        csr: ByteArray,
+        attestation: List<ByteArray>? = null,
+        mlDsa: NewMlDsaKey? = null,
+    ): List<X509Certificate> =
+        certificates(
+            post(
+                "device/simplereenroll", PKCS10, encodeCsr(csr),
+                headers = attestationHeaders(attestation), newMlDsa = mlDsa,
+            ),
+        )
 
     /** Wi-Fi certificate for the (new) key in [csr]. */
     fun enrollWifi(csr: ByteArray): List<X509Certificate> =
@@ -135,7 +220,11 @@ class EstClient(
         bearer: String? = null,
         headers: Map<String, String> = emptyMap(),
         withCredential: Boolean = true,
-    ): Response = request("POST", path, contentType, body, bearer, headers = headers, withCredential = withCredential)!!
+        newMlDsa: NewMlDsaKey? = null,
+    ): Response = request(
+        "POST", path, contentType, body, bearer,
+        headers = headers, withCredential = withCredential, newMlDsa = newMlDsa,
+    )!!
 
     private fun attestationHeaders(chain: List<ByteArray>?): Map<String, String> =
         chain?.let { mapOf("Key-Attestation" to attestationHeader(it)) } ?: emptyMap()
@@ -149,12 +238,34 @@ class EstClient(
         allowNotFound: Boolean = false,
         headers: Map<String, String> = emptyMap(),
         withCredential: Boolean = true,
+        newMlDsa: NewMlDsaKey? = null,
     ): Response? {
         check(!closed) { "This client was closed; its credential may have been replaced" }
         val sockets = if (withCredential) authenticatedSockets ?: anonymousSockets else anonymousSockets
+        val signer = if (withCredential) credential?.mlDsa else null
+        val signedPath = "/.well-known/est/$path"
         val response = EstHttp(serverUrl, sockets).request(
             method, path, contentType, body, bearer, headers,
-        )
+        ) { socket ->
+            // The exporter only exists now, after the handshake.
+            if (signer == null && newMlDsa == null) return@request emptyMap()
+            val message = RequestSignature.message(
+                exporter.export(socket),
+                socket.session.localCertificates?.firstOrNull()?.encoded,
+                body,
+                method,
+                signedPath,
+            )
+            val signed = LinkedHashMap<String, String>()
+            signer?.let {
+                signed["ML-DSA-Signature"] = Base64.getEncoder().encodeToString(it.sign(message))
+            }
+            newMlDsa?.let {
+                signed["ML-DSA-Key"] = attestationHeader(it.chain)
+                signed["ML-DSA-Key-Proof"] = Base64.getEncoder().encodeToString(it.signer.sign(message))
+            }
+            signed
+        }
         if (response.status == HttpURLConnection.HTTP_NOT_FOUND && allowNotFound) {
             return null
         }

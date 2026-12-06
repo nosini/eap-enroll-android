@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var wifi: WifiManager
     private lateinit var enroller: Enroller
     private lateinit var deviceKeys: AndroidDeviceKeys
+    private lateinit var mlDsaKeys: AndroidMlDsaKeys
 
     private lateinit var scroll: ScrollView
     private lateinit var statusCard: LinearLayout
@@ -68,6 +69,7 @@ class MainActivity : Activity() {
     private class Snapshot(
         val state: EnrollmentState?,
         val deviceKey: String?,
+        val mlDsaKey: String?,
         val now: Long,
         val wifiInstalled: Boolean = true,
         val unreadable: Boolean = false,
@@ -94,6 +96,7 @@ class MainActivity : Activity() {
         wifi = getSystemService(WifiManager::class.java)
         enroller = Enrollment.enroller(this)
         deviceKeys = AndroidDeviceKeys()
+        mlDsaKeys = AndroidMlDsaKeys()
         setContentView(R.layout.activity_main)
         Ui.edgeToEdge(this, findViewById(R.id.root))
         bindViews()
@@ -193,13 +196,16 @@ class MainActivity : Activity() {
                 val state = enroller.state()
                 if (state != null && state.problem == null) scheduleQuietly { Jobs.scheduleDaily(app) }
                 val key = state?.let { runCatching { deviceKeys.describeWithAttestation(it.deviceAlias) }.getOrNull() }
+                val mlDsaKey = state?.mlDsaAlias?.let {
+                    runCatching { mlDsaKeys.describeWithAttestation(it) }.getOrNull()
+                }
                 val wifiInstalled = state?.profile?.let { profile ->
                     runCatching { SuggestionInstaller(app).isInstalled(profile) }.getOrDefault(true)
                 } ?: true
-                Snapshot(state, key, System.currentTimeMillis(), wifiInstalled = wifiInstalled)
+                Snapshot(state, key, mlDsaKey, System.currentTimeMillis(), wifiInstalled = wifiInstalled)
             } catch (e: Exception) {
                 AppLog.add("Enrollment state unreadable: ${Errors.describe(e)}")
-                Snapshot(null, null, System.currentTimeMillis(), unreadable = true)
+                Snapshot(null, null, null, System.currentTimeMillis(), unreadable = true)
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -231,7 +237,7 @@ class MainActivity : Activity() {
         if (state != null) {
             statusHeader.visibility = View.VISIBLE
             renderStatus(state, snap.now, snap.wifiInstalled)
-            renderDetails(state, snap.deviceKey)
+            renderDetails(state, snap.deviceKey, snap.mlDsaKey)
         } else if (snap.unreadable && !busy) {
             statusHeader.visibility = View.VISIBLE
             showStatus(Tone.ERROR, getString(R.string.status_unreadable_title), Notifier.UNREADABLE)
@@ -320,7 +326,7 @@ class MainActivity : Activity() {
         statusIcon.imageTintList = ColorStateList.valueOf(getColor(iconTint))
     }
 
-    private fun renderDetails(state: EnrollmentState, deviceKey: String?) {
+    private fun renderDetails(state: EnrollmentState, deviceKey: String?, mlDsaKey: String?) {
         details.removeAllViews()
         val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
         state.profile?.let {
@@ -351,6 +357,7 @@ class MainActivity : Activity() {
                 deviceKey?.let { getString(R.string.device_key_value, it) },
             ).joinToString("\n"),
         )
+        detail(R.string.detail_ml_dsa_key, mlDsaKey ?: getString(R.string.ml_dsa_key_none))
         detail(R.string.detail_server, state.serverUrl)
         detail(
             R.string.detail_last_check,

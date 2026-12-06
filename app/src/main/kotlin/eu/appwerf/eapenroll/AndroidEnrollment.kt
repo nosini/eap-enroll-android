@@ -1,5 +1,6 @@
 package eu.appwerf.eapenroll
 
+import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
@@ -19,8 +20,10 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.NoSuchAlgorithmException
 import java.security.PrivateKey
 import java.security.ProviderException
+import java.security.Signature
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.UUID
@@ -123,6 +126,129 @@ class AndroidDeviceKeys(private val log: (String) -> Unit = {}) : DeviceKeys {
 
     private companion object {
         const val PREFIX = "device-"
+    }
+}
+
+/**
+ * ML-DSA-87 keys for device credentials, in the Android Keystore's TEE.
+ * StrongBox has no ML-DSA, so these are never StrongBox-backed. Android 17
+ * QPR1 (API 37) has the Keystore algorithm; older phones and ones where the
+ * platform feature is off get [MlDsaUnavailableException].
+ */
+// [create] checks the SDK level before the API-37 Keystore algorithm is used.
+@SuppressLint("NewApi")
+class AndroidMlDsaKeys(private val log: (String) -> Unit = {}) : MlDsaKeys {
+    override fun create(challenge: ByteArray): String {
+        if (Build.VERSION.SDK_INT < 37) {
+            throw MlDsaUnavailableException("ML-DSA keys need Android 17 QPR1 or later")
+        }
+        val alias = PREFIX + UUID.randomUUID()
+        var failure: Exception? = null
+        for (attest in listOf(true, false)) {
+            val error: Exception = try {
+                generate(alias, if (attest) challenge else null)
+                checkAlgorithm(alias)
+                val chain = chain(alias)
+                val attested = if (chain.size > 1) "attested, chain of ${chain.size}" else "not attested"
+                log("ML-DSA key generated (${describe(alias)}, $attested)")
+                return alias
+            } catch (e: NoSuchAlgorithmException) {
+                runCatching { delete(alias) }
+                throw MlDsaUnavailableException("This Android can't make ML-DSA keys", e)
+            } catch (e: MlDsaUnavailableException) {
+                runCatching { delete(alias) }
+                throw e
+            } catch (e: GeneralSecurityException) {
+                e
+            } catch (e: ProviderException) {
+                e
+            }
+            failure = error
+            log("Generating the ML-DSA key ${if (attest) "with" else "without"} attestation failed: " +
+                Errors.describe(error))
+            runCatching { delete(alias) }
+        }
+        throw MlDsaUnavailableException("Couldn't make an ML-DSA key: ${failure?.message}", failure)
+    }
+
+    private fun generate(alias: String, challenge: ByteArray?) {
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+            // Pure ML-DSA (FIPS 204), not HashML-DSA.
+            .setDigests(KeyProperties.DIGEST_NONE)
+            .apply { challenge?.let { setAttestationChallenge(it) } }
+            .build()
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_ML_DSA_87, ANDROID_KEYSTORE).run {
+            initialize(spec)
+            generateKeyPair()
+        }
+    }
+
+    /** The phone may fall back to another algorithm silently, so check the certificate's OID. */
+    private fun checkAlgorithm(alias: String) {
+        val certificate = keyStore().getCertificate(alias)
+        val spki = certificate?.publicKey?.encoded
+        val oid = spki?.let { Der.parse(it).children().firstOrNull()?.children()?.firstOrNull()?.encoded() }
+        if (oid == null || !oid.contentEquals(Der.oid(ML_DSA_87_OID))) {
+            runCatching { delete(alias) }
+            throw MlDsaUnavailableException("The Keystore made a key that isn't ML-DSA-87")
+        }
+    }
+
+    override fun chain(alias: String): List<ByteArray> {
+        val chain = keyStore().getCertificateChain(alias)?.takeIf { it.isNotEmpty() }
+            ?: throw MissingDeviceKeyException(alias)
+        return chain.map { it.encoded }
+    }
+
+    override fun sign(alias: String, message: ByteArray): ByteArray {
+        val entry = keyStore().getEntry(alias, null) as? KeyStore.PrivateKeyEntry
+            ?: throw MissingDeviceKeyException(alias)
+        val signature = Signature.getInstance("ML-DSA-87").run {
+            initSign(entry.privateKey)
+            update(message)
+            sign()
+        }
+        if (signature.size != SIGNATURE_LENGTH) {
+            throw GeneralSecurityException("ML-DSA signature is ${signature.size} bytes, not $SIGNATURE_LENGTH")
+        }
+        return signature
+    }
+
+    override fun delete(alias: String) {
+        keyStore().deleteEntry(alias)
+    }
+
+    override fun deleteOthers(keep: Set<String>) {
+        val store = keyStore()
+        store.aliases().toList().filter { it.startsWith(PREFIX) && it !in keep }.forEach { store.deleteEntry(it) }
+    }
+
+    /** Where the key lives (TEE) and whether it is attested. */
+    fun describeWithAttestation(alias: String): String =
+        describe(alias) + if (attested(alias)) ", attested" else ", not attested"
+
+    /** Where the key lives: TEE, or unknown if it is missing. */
+    fun describe(alias: String): String = try {
+        keySecurityLevel(keyPair(alias).private)
+    } catch (e: Exception) {
+        "unknown: ${e.message}"
+    }
+
+    private fun keyPair(alias: String): KeyPair {
+        val entry = keyStore().getEntry(alias, null) as? KeyStore.PrivateKeyEntry
+            ?: throw MissingDeviceKeyException(alias)
+        return KeyPair(entry.certificate.publicKey, entry.privateKey)
+    }
+
+    private fun attested(alias: String): Boolean =
+        keyStore().getCertificateChain(alias)?.size?.let { it > 1 } ?: false
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+
+    private companion object {
+        const val PREFIX = "mldsa-"
+        const val ML_DSA_87_OID = "2.16.840.1.101.3.4.3.19"
+        const val SIGNATURE_LENGTH = 4627
     }
 }
 
@@ -321,6 +447,8 @@ object Enrollment {
             elapsedClock = SystemClock::elapsedRealtime,
             bootCount = { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0) },
             wifiKeys = KeyChainWifiKeys(app, both),
+            mlDsaKeys = AndroidMlDsaKeys(both),
+            osBuild = { Build.FINGERPRINT },
         )
     }
 }

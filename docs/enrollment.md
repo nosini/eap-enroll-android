@@ -77,8 +77,9 @@ makes another key type gets `MlDsaUnavailableException` instead.
   app records the OS build (`ml_dsa_unavailable_on` in the stored state)
   and tries again only on another one, after an OS update. Temporary
   failures are retried normally.
-- The status screen shows the key as `TEE, attested`, `TEE, not attested`
-  or `none`.
+- The status screen shows the key as `TEE, attested`, `TEE, not attested`,
+  `none` when the credential has no ML-DSA key, or `unknown: ...` when the
+  key's description can't be read.
 
 On older Android, or when the platform's ML-DSA feature is off, making the
 key fails and the app enrolls or renews without one. It logs

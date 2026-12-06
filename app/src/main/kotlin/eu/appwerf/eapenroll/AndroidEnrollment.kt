@@ -232,9 +232,12 @@ class AndroidMlDsaKeys(private val log: (String) -> Unit = {}) : MlDsaKeys {
         store.aliases().toList().filter { it.startsWith(PREFIX) && it !in keep }.forEach { store.deleteEntry(it) }
     }
 
-    /** Where the key lives (TEE) and whether it is attested. */
-    fun describeWithAttestation(alias: String): String =
+    /** Where the key lives (TEE) and whether it is attested, or the error if it can't be read. */
+    fun describeWithAttestation(alias: String): String = try {
         describe(alias) + if (attested(alias)) ", attested" else ", not attested"
+    } catch (e: Exception) {
+        "unknown: ${e.message}"
+    }
 
     /** Where the key lives: TEE, or unknown if it is missing. */
     fun describe(alias: String): String = try {

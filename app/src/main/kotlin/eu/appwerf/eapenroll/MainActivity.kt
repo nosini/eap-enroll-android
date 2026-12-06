@@ -197,7 +197,8 @@ class MainActivity : Activity() {
                 if (state != null && state.problem == null) scheduleQuietly { Jobs.scheduleDaily(app) }
                 val key = state?.let { runCatching { deviceKeys.describeWithAttestation(it.deviceAlias) }.getOrNull() }
                 val mlDsaKey = state?.mlDsaAlias?.let {
-                    runCatching { mlDsaKeys.describeWithAttestation(it) }.getOrNull()
+                    runCatching { mlDsaKeys.describeWithAttestation(it) }
+                        .getOrElse { e -> "unknown: ${e.message}" }
                 }
                 val wifiInstalled = state?.profile?.let { profile ->
                     runCatching { SuggestionInstaller(app).isInstalled(profile) }.getOrDefault(true)
@@ -357,7 +358,14 @@ class MainActivity : Activity() {
                 deviceKey?.let { getString(R.string.device_key_value, it) },
             ).joinToString("\n"),
         )
-        detail(R.string.detail_ml_dsa_key, mlDsaKey ?: getString(R.string.ml_dsa_key_none))
+        detail(
+            R.string.detail_ml_dsa_key,
+            when {
+                state.mlDsaAlias == null -> getString(R.string.ml_dsa_key_none)
+                mlDsaKey != null -> mlDsaKey
+                else -> "unknown"
+            },
+        )
         detail(R.string.detail_server, state.serverUrl)
         detail(
             R.string.detail_last_check,

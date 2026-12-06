@@ -234,6 +234,7 @@ func main() {
 	wifiTTL := flag.String("wifi-ttl", "1440h", "Wi-Fi certificate lifetime (at least 1h; renewal is due at 2/3)")
 	attestationRoots := flag.String("attestation-roots", "", "require Android key attestation, trusting the roots in this PEM file (eap-enroll-server's deploy/attestation-roots.pem)")
 	appPackage := flag.String("app-package", "eu.appwerf.eapenroll", "with -attestation-roots: the app's package name the attestation must name")
+	requireMLDSA := flag.Bool("require-ml-dsa-key", false, "refuse device credentials without an ML-DSA key (needs a phone that can make one)")
 	var appSigningCerts stringList
 	flag.Var(&appSigningCerts, "app-signing-cert", "with -attestation-roots: SHA-256 of the app's signing certificate in hex, colons allowed (repeatable; required)")
 	flag.Parse()
@@ -308,6 +309,9 @@ func main() {
 			"role_id_file":   write(d, "role-id", roleID+"\n"),
 			"secret_id_file": write(d, "secret-id", secretID+"\n"),
 		},
+	}
+	if *requireMLDSA {
+		cfg["require_ml_dsa_key"] = true
 	}
 	if *attestationRoots != "" {
 		var certs []string

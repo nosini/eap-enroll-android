@@ -33,7 +33,7 @@ For a phone test, run the harness by hand and reach it through
 
 ```sh
 build/e2e/e2e-harness -dir build/e2e/phone -eap-enroll /path/to/eap-enroll \
-  -public-port 8443 [-device-ttl 1h] [-wifi-ttl 2h] \
+  -public-port 8443 [-device-ttl 1h] [-wifi-ttl 2h] [-require-ml-dsa-key] \
   [-attestation-roots /path/to/attestation-roots.pem -app-signing-cert SHA256]
 ```
 
@@ -52,6 +52,10 @@ build/e2e/e2e-harness -dir build/e2e/phone -eap-enroll /path/to/eap-enroll \
 - `-device-ttl`: device credential lifetime (default `8760h`, at least
   `1h`), so a renewal comes due within the test.
 - `-wifi-ttl`: Wi-Fi certificate lifetime (default `1440h`, at least `1h`).
+- `-require-ml-dsa-key`: the server refuses device credentials without an
+  ML-DSA key (`403 ml_dsa_key_required`). Without it, the server accepts
+  them with or without one. `EndToEndTest` runs without it: a JVM can't
+  export TLS keying material, so it can't sign requests.
 - `POST …/code` (control URL in `build/e2e/phone/control`) runs the
   `eap-enroll` binary, which answers `exit status 1: <its stderr>` on
   failure. The fake OpenBao has only `alice` enabled (`bob` is

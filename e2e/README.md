@@ -47,7 +47,8 @@ build/e2e/e2e-harness -dir build/e2e/phone -eap-enroll /path/to/eap-enroll \
   the attestation must name. For a debug build it's the
   `Signer #1 certificate SHA-256 digest` from
   `apksigner verify --print-certs app/build/outputs/apk/debug/app-debug.apk`.
-  `-app-package` (default `eu.appwerf.eapenroll`) is the package name the
+  `-app-package` (default `eu.appwerf.eapenroll`; a debug build is
+  `eu.appwerf.eapenroll.debug`) is the package name the
   attestation must name.
 - `-device-ttl`: device credential lifetime (default `8760h`, at least
   `1h`), so a renewal comes due within the test.

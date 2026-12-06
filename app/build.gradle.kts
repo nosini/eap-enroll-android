@@ -63,6 +63,11 @@ android {
     }
 
     buildTypes {
+        // Its own package, so a debug build installs next to the release
+        // build (whose signing key differs) and has its own Keystore keys.
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")

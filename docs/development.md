@@ -96,10 +96,15 @@ storePassword=...
 keyAlias=eapenroll
 ```
 
-## Switching from a debug build to a release build
+## Debug and release builds side by side
 
-A release build can't be installed over a debug build because the signing
-keys differ. Uninstall the debug build and set the app up again.
+A debug build has its own package, `eu.appwerf.eapenroll.debug`, and is
+called "EAP Enroll (debug)", so it installs next to a release build: the
+two are signed with different keys and Android won't update one with the
+other. They are separate apps with separate enrollments, keys and network
+suggestions. Both open `eapenroll://setup` links, so Android asks which one
+to use. A server that requires key attestation must name the debug
+package for the debug build (the e2e harness's `-app-package`).
 
 Android's key rotation would allow an in-place update, but a rotated
 app's key attestation names the oldest certificate in its signing history

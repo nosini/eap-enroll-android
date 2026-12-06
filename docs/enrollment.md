@@ -72,9 +72,11 @@ makes another key type gets `MlDsaUnavailableException` instead.
   credential is used only with its new key; the old key is deleted with
   the old credential once the server has seen the new one.
 - A credential without a key is renewed early to add one, before a server
-  starts requiring it. If making the key or that renewal fails, the app
-  records the OS build (`ml_dsa_unavailable_on` in the stored state) and
-  tries again only on another one, after an OS update.
+  starts requiring it. If making the key fails, or the server refuses the
+  renewal for good (`403 attestation_refused` or `400 bad_ml_dsa_key`), the
+  app records the OS build (`ml_dsa_unavailable_on` in the stored state)
+  and tries again only on another one, after an OS update. Temporary
+  failures are retried normally.
 - The status screen shows the key as `TEE, attested`, `TEE, not attested`
   or `none`.
 
@@ -209,10 +211,14 @@ restarts, needs a network) does whatever is due:
   none, the old key stays until a later request gets through.
 - A credential without an ML-DSA key is renewed early, even when not due,
   once a check runs on an OS build other than the one on which making a key
-  failed. The key is made before any device key; if that fails, or the
-  server refuses the renewal over the new keys (other than a temporarily
-  unavailable attestation status list), the OS build is recorded and the
-  check continues without an error, so it isn't retried on every check.
+  failed. The key is made before any device key; if that fails, the OS
+  build is recorded and the check continues without an error, so it isn't
+  retried on every check. A lasting refusal of the renewal over the new
+  key (`403 attestation_refused` or `400 bad_ml_dsa_key`) records the OS
+  build too. Temporary failures (`400 bad_attestation`, a 5xx, an
+  unavailable attestation status list, or a new device key the phone
+  couldn't make) are retried with the usual backoff, and the prepared
+  ML-DSA key is deleted.
 - A credential that has an ML-DSA key can't renew without a new one: if
   the phone can't make it, the current credential is kept and the
   renewal's failure decides what happens next.

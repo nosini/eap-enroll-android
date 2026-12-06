@@ -603,10 +603,11 @@ class Enroller(
                     if (!keepsCurrentCredential(e)) throw e
                     // The server checks the account before the attestation.
                     if (e is EstException) gotThrough()
-                    if (!renewalDue && !isAttestationStatusUnavailable(e)) {
+                    if (!renewalDue && e is EstException && (isAttestationRefused(e) || isBadMlDsaKey(e))) {
                         // Only adding a key, to a credential that works as
-                        // it is: a refusal waits for the next OS build
-                        // rather than making new keys on every check.
+                        // it is: a lasting refusal waits for the next OS
+                        // build rather than making new keys on every check.
+                        // Temporary failures go the normal way below.
                         state = state.copy(mlDsaUnavailableOn = osBuild())
                         store.save(state)
                         log("Renewing to add an ML-DSA key failed; trying again after the next OS update: " +
@@ -766,9 +767,11 @@ class Enroller(
     private fun keepsCurrentCredential(e: Exception): Boolean = when (e) {
         is NewDeviceKeyException -> true
         is EstException -> isAttestationRefused(e) || isBadAttestation(e) ||
-            (e.status == 400 && e.reason == "bad_ml_dsa_key") || isAttestationStatusUnavailable(e)
+            isBadMlDsaKey(e) || isAttestationStatusUnavailable(e)
         else -> false
     }
+
+    private fun isBadMlDsaKey(e: EstException) = e.status == 400 && e.reason == "bad_ml_dsa_key"
 
     /** The server's attestation status list is unavailable for now; passes on its own. */
     private fun isAttestationStatusUnavailable(e: Exception) =
@@ -936,9 +939,11 @@ class Enroller(
         // presented in this request. A credential that has an ML-DSA key
         // never renews without a new one; one that has none may add one.
         val challenge = sha256(state.deviceChain[0].encoded)
-        val alias = newDeviceKey { keys.create(challenge = challenge) }
+        var alias: String? = null
         var newMlDsaAlias = preparedMlDsaAlias
         val next = try {
+            val newAlias = newDeviceKey { keys.create(challenge = challenge) }
+            alias = newAlias
             if (newMlDsaAlias == null) {
                 newMlDsaAlias = newDeviceKey {
                     try {
@@ -954,8 +959,8 @@ class Enroller(
             val newMlDsa = newMlDsaAlias?.let { newDeviceKey { newMlDsaKey(it) } }
             val identity = Certs.commonName(state.deviceChain[0]).ifEmpty { "eap-enroll" }
             val (keyPair, csr, attestation) = newDeviceKey {
-                val keyPair = keys.keyPair(alias)
-                Triple(keyPair, Csr.create(keyPair, identity), keys.attestation(alias))
+                val keyPair = keys.keyPair(newAlias)
+                Triple(keyPair, Csr.create(keyPair, identity), keys.attestation(newAlias))
             }
             val chain = client(state).reenrollDevice(csr, attestation, newMlDsa)
             checkIssued(chain, keyPair.public)
@@ -967,7 +972,7 @@ class Enroller(
             // credential usable. The server issued a credential, so the
             // account passed its check: a disabled account is enabled again.
             val next = state.copy(
-                deviceAlias = alias,
+                deviceAlias = newAlias,
                 deviceChain = chain,
                 previousDeviceAlias = state.deviceAlias,
                 mlDsaAlias = newMlDsaAlias,
@@ -980,7 +985,7 @@ class Enroller(
             next
         } catch (e: Exception) {
             // Best effort: a key that stays is deleted by a later check.
-            runCatching { keys.delete(alias) }
+            alias?.let { runCatching { keys.delete(it) } }
             newMlDsaAlias?.let { runCatching { mlDsaKeys.delete(it) } }
             throw e
         }

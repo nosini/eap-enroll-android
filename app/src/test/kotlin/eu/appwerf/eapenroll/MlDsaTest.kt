@@ -296,6 +296,83 @@ class MlDsaTest {
     }
 
     @Test
+    fun aTemporarilyFailedEarlyRenewalIsRetried() {
+        setupWithoutKey()
+        build = "build-2"
+        val alias = store.load()!!.deviceAlias
+        server.answer = { request ->
+            if (request.path == "device/simplereenroll") {
+                FakeEstServer.Answer(400, "bad_attestation\n", mapOf("Enroll-Error" to "bad_attestation"))
+            } else {
+                FakeEstServer.Answer(204)
+            }
+        }
+        server.requests.clear()
+
+        assertEquals(Enroller.Outcome.RETRY, enroller.maintain())
+        var state = store.load()!!
+        assertEquals(alias, state.deviceAlias)
+        assertNull(state.mlDsaAlias)
+        // The key was made; only the renewal failed, and not for good.
+        assertNull(state.mlDsaUnavailableOn)
+        assertEquals(1, server.requests.count { it.path == "device/simplereenroll" })
+
+        // Retried on the same build, not put off until an OS update.
+        answerDefault()
+        server.requests.clear()
+        assertEquals(Enroller.Outcome.OK, enroller.maintain())
+        state = store.load()!!
+        assertNotNull(state.mlDsaAlias)
+        assertEquals(1, server.requests.count { it.path == "device/simplereenroll" })
+    }
+
+    @Test
+    fun anAttestationRefusedEarlyRenewalWaitsForTheNextOsBuild() {
+        setupWithoutKey()
+        build = "build-2"
+        val alias = store.load()!!.deviceAlias
+        server.answer = { request ->
+            if (request.path == "device/simplereenroll") {
+                FakeEstServer.Answer(403, "attestation_refused\n", mapOf("Enroll-Error" to "attestation_refused"))
+            } else {
+                FakeEstServer.Answer(204)
+            }
+        }
+        server.requests.clear()
+
+        assertEquals(Enroller.Outcome.OK, enroller.maintain())
+        var state = store.load()!!
+        assertEquals(alias, state.deviceAlias)
+        assertNull(state.mlDsaAlias)
+        assertEquals("build-2", state.mlDsaUnavailableOn)
+        assertEquals(1, server.requests.count { it.path == "device/simplereenroll" })
+
+        val created = mlDsa.created.size
+        assertEquals(Enroller.Outcome.OK, enroller.maintain())
+        assertEquals(created, mlDsa.created.size)
+        assertEquals(1, server.requests.count { it.path == "device/simplereenroll" })
+    }
+
+    @Test
+    fun aFailedDeviceKeyDeletesAPreparedMlDsaKey() {
+        setupWithoutKey()
+        build = "build-2"
+        val before = store.load()!!
+        keys.createFailure = ProviderException("Keystore failed")
+        server.requests.clear()
+
+        assertEquals(Enroller.Outcome.RETRY, enroller.maintain())
+        val after = store.load()!!
+        assertEquals(before.deviceAlias, after.deviceAlias)
+        assertNull(after.mlDsaAlias)
+        assertNull(after.mlDsaUnavailableOn)
+        val prepared = mlDsa.created.last()
+        assertTrue(prepared in mlDsa.deleted)
+        assertFalse(mlDsa.exists(prepared))
+        assertTrue(server.requests.none { it.path == "device/simplereenroll" })
+    }
+
+    @Test
     fun requiringAnMlDsaKeyNeedsANewSetup() {
         setupWithKey()
         now += 45 * 60_000L

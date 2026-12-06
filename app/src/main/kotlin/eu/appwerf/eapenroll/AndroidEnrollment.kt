@@ -189,9 +189,14 @@ class AndroidMlDsaKeys(private val log: (String) -> Unit = {}) : MlDsaKeys {
 
     /** The phone may fall back to another algorithm silently, so check the certificate's OID. */
     private fun checkAlgorithm(alias: String) {
-        val certificate = keyStore().getCertificate(alias)
-        val spki = certificate?.publicKey?.encoded
-        val oid = spki?.let { Der.parse(it).children().firstOrNull()?.children()?.firstOrNull()?.encoded() }
+        val oid = try {
+            val spki = keyStore().getCertificate(alias)?.publicKey?.encoded
+                ?: throw IllegalArgumentException("The Keystore has no certificate for the key")
+            Der.parse(spki).children().firstOrNull()?.children()?.firstOrNull()?.encoded()
+        } catch (e: Exception) {
+            runCatching { delete(alias) }
+            throw MlDsaUnavailableException("The Keystore made a key that isn't ML-DSA-87", e)
+        }
         if (oid == null || !oid.contentEquals(Der.oid(ML_DSA_87_OID))) {
             runCatching { delete(alias) }
             throw MlDsaUnavailableException("The Keystore made a key that isn't ML-DSA-87")

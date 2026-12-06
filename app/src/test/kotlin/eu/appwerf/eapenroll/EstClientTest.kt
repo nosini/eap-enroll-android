@@ -198,7 +198,8 @@ class EstHttpTest {
                 try {
                     ProxySelector.setDefault(object : ProxySelector() {
                         override fun select(uri: URI): List<Proxy> =
-                            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(InetAddress.getLoopbackAddress(), proxy.port)))
+                            // Unresolved, as Android's ProxySelector gives it, even for an IP literal.
+                            listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", proxy.port)))
 
                         override fun connectFailed(uri: URI, address: java.net.SocketAddress, failure: IOException) {}
                     })

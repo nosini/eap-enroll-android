@@ -98,8 +98,11 @@ internal class EstHttp(
             plain.soTimeout = TIMEOUT_MS
             val proxy = ProxySelector.getDefault()?.select(uri)?.firstOrNull()
             if (proxy?.type() == Proxy.Type.HTTP) {
-                val address = proxy.address() as? InetSocketAddress
+                val given = proxy.address() as? InetSocketAddress
                     ?: throw IOException("The HTTP proxy has no network address")
+                // Android's ProxySelector gives the proxy unresolved, even
+                // an IP literal, and Socket.connect() refuses that.
+                val address = if (given.isUnresolved) InetSocketAddress(given.hostString, given.port) else given
                 plain.connect(address, TIMEOUT_MS)
                 plain.soTimeout = TIMEOUT_MS
                 connectThroughProxy(plain, host, port)

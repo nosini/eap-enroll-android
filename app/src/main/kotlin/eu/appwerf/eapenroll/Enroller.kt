@@ -92,6 +92,9 @@ fun interface WifiInstaller {
     fun isInstalled(profile: WifiProfile): Boolean = true
 }
 
+/** The server accepts no Wi-Fi key this phone can use; a new release or server setting is needed. */
+class NoUsableWifiKeyException(message: String) : Exception(message)
+
 /**
  * Wi-Fi keys in the KeyChain, for a work profile whose owner app delegates
  * certificate installation and selection to this app.
@@ -677,6 +680,11 @@ class Enroller(
             // the same way and only add another valid, unconfirmed one.
             fail(state, e, null)
             return Outcome.LATER
+        } catch (e: NoUsableWifiKeyException) {
+            // Only a server setting or an app update changes that: the
+            // daily check picks either up.
+            fail(state, e, null)
+            return Outcome.LATER
         } catch (e: IOException) {
             fail(state, e, null)
             return Outcome.RETRY
@@ -1017,8 +1025,8 @@ class Enroller(
             ?: throw IOException("The server has no Wi-Fi profile")
         val curves = WifiKeyCurves.usable(profile.wifiKeyCurves)
         if (curves.isEmpty()) {
-            throw IOException(
-                "The server accepts no Wi-Fi key this app can make (it accepts ${profile.wifiKeyCurves.joinToString()})",
+            throw NoUsableWifiKeyException(
+                "The server accepts no Wi-Fi key this phone can use (it accepts ${profile.wifiKeyCurves.joinToString()})",
             )
         }
 

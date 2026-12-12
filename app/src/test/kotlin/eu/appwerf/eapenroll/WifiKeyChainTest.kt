@@ -190,13 +190,13 @@ class WifiKeyChainTest {
     }
 
     @Test
-    fun noCurveInCommonSendsNoRequest() {
+    fun noCurveInCommonSendsNoRequestAndWaitsForTheDailyCheck() {
         profile = profile.copy(wifiKeyCurves = listOf("P-256"))
         issuingEverything()
         val normal = server.answer
         val paths = ArrayList<String>()
         server.answer = { paths += it.path; normal(it) }
-        assertEquals(Enroller.Outcome.RETRY, enroller().setup(link))
+        assertEquals(Enroller.Outcome.LATER, enroller().setup(link))
 
         assertFalse("wifi/simpleenroll" in paths)
         assertTrue(wifiKeys.curves.isEmpty())

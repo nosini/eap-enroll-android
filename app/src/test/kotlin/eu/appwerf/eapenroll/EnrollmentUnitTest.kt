@@ -1,5 +1,6 @@
 package eu.appwerf.eapenroll
 
+import android.net.wifi.WifiEnterpriseConfig
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.util.Base64
@@ -267,6 +268,40 @@ class StateJsonTest {
         val leaf = TestPki.leaf(root, "radius")
         val notCa = json.replace(Base64.getEncoder().encodeToString(root.cert.encoded), Base64.getEncoder().encodeToString(leaf.encoded))
         assertThrows(IllegalArgumentException::class.java) { Profiles.parse(notCa.toByteArray()) }
+    }
+
+    @Test
+    fun profileWifiKeyCurves() {
+        val ca = Base64.getEncoder().encodeToString(TestPki.root("Test Root").cert.encoded)
+        fun profile(curves: String?) = """{"ssid":"Example Net","server_domain":"radius.example.org",
+            "server_ca_certificates":["$ca"]${curves?.let { ",\"wifi_key_curves\":$it" } ?: ""}}""".toByteArray()
+
+        assertEquals(listOf("P-384"), Profiles.parse(profile(null)).wifiKeyCurves)
+        val both = Profiles.parse(profile("""["P-521","P-384"]"""))
+        assertEquals(listOf("P-521", "P-384"), both.wifiKeyCurves)
+        // Stored and read back.
+        assertEquals(both, Profiles.fromJson(JSONObject(Profiles.toJson(both).toString())))
+        // Unknown names are kept, so the app can say what the server wants.
+        assertEquals(listOf("ML-DSA-87"), Profiles.parse(profile("""["ML-DSA-87"]""")).wifiKeyCurves)
+        for (bad in listOf("[]", "\"P-521\"", "[null]", "[521]", "null")) {
+            assertThrows(bad, IllegalArgumentException::class.java) { Profiles.parse(profile(bad)) }
+        }
+    }
+
+    @Test
+    fun usableWifiKeyCurves() {
+        assertEquals(listOf("secp521r1", "secp384r1"), WifiKeyCurves.usable(listOf("P-384", "P-521")))
+        assertEquals(listOf("secp521r1"), WifiKeyCurves.usable(listOf("P-521")))
+        assertEquals(listOf("secp384r1"), WifiKeyCurves.usable(WifiKeyCurves.DEFAULT))
+        assertEquals(emptyList<String>(), WifiKeyCurves.usable(listOf("P-256", "ML-DSA-87")))
+    }
+
+    @Test
+    fun p521WifiKeysNeedTls13() {
+        val root = TestPki.root("Test Root")
+        fun leaf(curve: String) = TestPki.leaf(root, "alice", TestPki.keyPair(curve))
+        assertEquals(WifiEnterpriseConfig.TLS_V1_3, WifiSetup.minimumTlsVersion(listOf(leaf("secp521r1"), root.cert)))
+        assertEquals(WifiEnterpriseConfig.TLS_V1_2, WifiSetup.minimumTlsVersion(listOf(leaf("secp384r1"), root.cert)))
     }
 
     @Test

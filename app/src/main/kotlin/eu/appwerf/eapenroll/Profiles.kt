@@ -46,7 +46,16 @@ object Profiles {
         certs.forEach {
             require(it.basicConstraints >= 0) { "Not a CA certificate in Wi-Fi profile: ${it.subjectX500Principal}" }
         }
-        return WifiProfile(ssid, domain, certs)
+        val curves = when (val value = json.opt("wifi_key_curves")) {
+            null -> WifiKeyCurves.DEFAULT
+            is JSONArray -> (0 until value.length()).map {
+                value.opt(it) as? String
+                    ?: throw IllegalArgumentException("Wi-Fi profile: a Wi-Fi key curve is not a string")
+            }
+            else -> throw IllegalArgumentException("Wi-Fi profile: wifi_key_curves is not a list")
+        }
+        require(curves.isNotEmpty()) { "Wi-Fi profile: wifi_key_curves is empty" }
+        return WifiProfile(ssid, domain, certs, curves)
     }
 
     private fun JSONObject.string(name: String): String =
@@ -58,5 +67,25 @@ object Profiles {
         put("server_ca_certificates", JSONArray().apply {
             profile.serverCaCertificates.forEach { put(Base64.getEncoder().encodeToString(it.encoded)) }
         })
+        put("wifi_key_curves", JSONArray(profile.wifiKeyCurves))
     }
+}
+
+/** The curves the app can make Wi-Fi keys on. */
+object WifiKeyCurves {
+    /** What a server that doesn't send `wifi_key_curves` accepts. */
+    val DEFAULT = listOf("P-384")
+
+    /** Server name to the JCA name, strongest first. P-256 is too weak for a Wi-Fi key. */
+    private val KNOWN = linkedMapOf("P-521" to "secp521r1", "P-384" to "secp384r1")
+
+    /**
+     * The JCA names of the curves both the server ([serverCurves]) and the
+     * app accept, strongest first. Empty if there are none.
+     */
+    fun usable(serverCurves: List<String>): List<String> =
+        KNOWN.filterKeys { it in serverCurves }.values.toList()
+
+    /** The server's name for the JCA curve name [curve]. */
+    fun serverName(curve: String): String = KNOWN.entries.first { it.value == curve }.key
 }

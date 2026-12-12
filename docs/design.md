@@ -51,8 +51,8 @@ Tested with FreeRADIUS and client certificates from an OpenBao PKI:
 | Server domain | the RADIUS server certificate name |
 | Trust anchor | one private root CA for both server and client certificates |
 | Client issuing CA | an EAP intermediate under that root |
-| TLS versions | 1.2 and 1.3 |
-| Client key type | EC P-384 (EC P-256 also supported in manual setup) |
+| TLS versions | 1.2 and 1.3; 1.3 only with a P-521 client key |
+| Client key type | EC P-521 or P-384, as the enrollment server accepts (EC P-256 also supported in manual setup) |
 | Client certificate | CN = FreeRADIUS username, no SANs (SANs in the CSR are ignored) |
 | Revocation | OpenBao CRL, fetched by FreeRADIUS periodically |
 
@@ -72,11 +72,12 @@ What that means for the app:
 
 ## Key handover to Wi-Fi
 
-In automatic enrollment, the app generates a fresh EC P-384 key for each
-certificate. In a work profile whose owner app delegates certificate
+In automatic enrollment, the app generates a fresh EC key for each
+certificate, on the strongest curve the server accepts and the phone can
+make (P-521, then P-384). In a work profile whose owner app delegates certificate
 installation and selection, the key is generated in the KeyChain,
 non-exportable and in the phone's secure hardware (the TEE; StrongBox
-usually lacks P-384). The app stores the issued certificate chain with the
+usually only has P-256). The app stores the issued certificate chain with the
 key and grants the key to Wi-Fi, which uses it by alias
 (`WifiEnterpriseConfig.setClientKeyPairAlias()`). The state records
 every alias, from before the key is generated, since the app can't list

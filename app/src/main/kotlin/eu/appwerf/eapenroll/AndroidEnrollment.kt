@@ -279,7 +279,7 @@ private fun keySecurityLevel(key: PrivateKey): String {
  * Wi-Fi keys in the KeyChain, for a work profile whose owner app delegates
  * certificate installation and selection to this app. The keys are
  * non-exportable and in the phone's secure hardware where it can make
- * EC P-384 there; Wi-Fi uses them by alias.
+ * the key's curve there; Wi-Fi uses them by alias.
  */
 class KeyChainWifiKeys(
     private val context: Context,
@@ -302,10 +302,10 @@ class KeyChainWifiKeys(
     /** Removing a key needs only the certificate installation scope. */
     override fun canDelete(): Boolean = DevicePolicyManager.DELEGATION_CERT_INSTALL in scopes()
 
-    override fun create(alias: String): KeyPair {
+    override fun create(alias: String, curve: String): KeyPair {
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-            .setAlgorithmParameterSpec(ECGenParameterSpec("secp384r1"))
-            // NONE for the TLS stack, as for the device key; the CSR uses SHA-384.
+            .setAlgorithmParameterSpec(ECGenParameterSpec(curve))
+            // NONE for the TLS stack, as for the device key; the CSR uses SHA-384 or SHA-512.
             .setDigests(
                 KeyProperties.DIGEST_NONE,
                 KeyProperties.DIGEST_SHA256,

@@ -12,10 +12,15 @@ what the app does with them. For automated client-server tests, see
 ## Credentials on the phone
 
 1. **Wi-Fi certificate**: CN = username, from the network's EAP CA. Its key
-   is a new EC P-384 key for each certificate. In a work profile whose
-   owner app delegates certificate installation and selection, the key is
-   generated in the KeyChain, non-exportable and in the phone's TEE, and
-   Wi-Fi uses it by alias.
+   is a new EC key for each certificate, on the strongest curve that both
+   the server's `wifi_key_curves` in `wifi/profile` and the app accept:
+   P-521, then P-384 (P-384 for a server that doesn't send the list). If
+   they have no curve in common, the app requests no certificate and logs
+   which curves the server wants. In a work profile whose owner app
+   delegates certificate installation and selection, the key is generated
+   in the KeyChain, non-exportable and in the phone's TEE, and Wi-Fi uses
+   it by alias; a curve the KeyChain refuses falls back to the next one,
+   and after the last to a software key on the strongest curve.
    Otherwise the key is generated in software and handed to Wi-Fi in a
    network suggestion, which imports it into its own keystore (see
    [key handover](key-handover.md)). After either path the app keeps no
@@ -144,8 +149,9 @@ Then the app:
 1. generates the device key (with an attestation for the code) and, when
    the phone can, an ML-DSA key with the same challenge, then sends a CSR
    and the new ML-DSA key and proof with the code (`device/simpleenroll`);
-2. fetches the Wi-Fi profile (`wifi/profile`: SSID, RADIUS server name and
-   CA certificates), so no network settings have to be typed in;
+2. fetches the Wi-Fi profile (`wifi/profile`: SSID, RADIUS server name, CA
+   certificates and the accepted Wi-Fi key curves), so no network settings
+   have to be typed in;
 3. gets the first Wi-Fi certificate (`wifi/simpleenroll`) and installs it
    as a network suggestion with identity = the certificate's CN.
 
@@ -402,7 +408,9 @@ All met by eap-enroll-server:
 - The device credential comes from a CA that RADIUS doesn't trust.
 - Disabling a device stops it from getting certificates at once, and
   revokes the device's Wi-Fi certificates.
-- It accepts EC P-384 Wi-Fi keys and EC P-256 or P-384 device keys.
+- It accepts EC Wi-Fi keys on the curves in its `wifi_key_curves`
+  (P-384, P-521 or both; P-384 by default) and EC P-256 or P-384 device
+  keys.
 - It can require hardware key attestation for device keys
   (`key_attestation`), checked offline against Google's attestation roots.
   It accepts `SelfSigned` verified boot (such as GrapheneOS) only for OS

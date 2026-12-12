@@ -76,7 +76,9 @@ class EndToEndTest {
         assertEquals("Example Net ", first.profile.ssid)
         assertEquals("radius.example.org", first.profile.serverDomain)
         assertEquals("alice", first.identity)
-        assertEquals(384, ((first.key as WifiKey.Imported).privateKey as ECPrivateKey).params.curve.field.fieldSize)
+        // run.sh has the server accept P-384 and P-521: the app takes the stronger.
+        assertEquals(listOf("P-521", "P-384"), first.profile.wifiKeyCurves)
+        assertEquals(521, ((first.key as WifiKey.Imported).privateKey as ECPrivateKey).params.curve.field.fieldSize)
         assertEquals(2, first.chain.size)
         assertEquals("E2E Wi-Fi CA", Certs.commonName(first.chain[1]))
         assertTrue(state.confirmPending)

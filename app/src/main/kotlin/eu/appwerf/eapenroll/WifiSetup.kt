@@ -5,6 +5,7 @@ import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import java.security.cert.X509Certificate
+import java.security.interfaces.ECPublicKey
 
 data class NetworkSettings(
     val ssid: String,
@@ -48,7 +49,7 @@ object WifiSetup {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 // The default minimum is TLS 1.0. Settable from Android 14.
-                minimumTlsVersion = WifiEnterpriseConfig.TLS_V1_2
+                minimumTlsVersion = minimumTlsVersion(chain)
             }
         }
 
@@ -61,6 +62,20 @@ object WifiSetup {
             builder.setWpa2EnterpriseConfig(enterprise)
         }
         return builder.build()
+    }
+
+    /**
+     * TLS 1.3 for a P-521 client key, otherwise TLS 1.2. In TLS 1.2 the
+     * RADIUS server only accepts a client key on a curve the client offers
+     * for key exchange, and Android offers no P-521 group.
+     */
+    fun minimumTlsVersion(chain: List<X509Certificate>): Int {
+        val key = chain.firstOrNull()?.publicKey as? ECPublicKey
+        return if (key != null && key.params.curve.field.fieldSize > 384) {
+            WifiEnterpriseConfig.TLS_V1_3
+        } else {
+            WifiEnterpriseConfig.TLS_V1_2
+        }
     }
 
     fun statusName(status: Int): String = when (status) {

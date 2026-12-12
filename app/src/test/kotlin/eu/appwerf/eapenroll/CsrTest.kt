@@ -70,6 +70,9 @@ class CsrTest {
     }
 
     @Test
+    fun p521UsesSha512() = check("secp521r1", "SHA512withECDSA", "1.2.840.10045.4.3.4")
+
+    @Test
     fun p384UsesSha384() = check("secp384r1", "SHA384withECDSA", "1.2.840.10045.4.3.3")
 
     @Test

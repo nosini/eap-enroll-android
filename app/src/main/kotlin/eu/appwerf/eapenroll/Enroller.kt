@@ -103,8 +103,8 @@ interface WifiKeys {
     /** Whether Wi-Fi keys can be removed from the KeyChain now (certificate installation delegated). */
     fun canDelete(): Boolean
 
-    /** Generates an EC P-384 key under [alias] in the KeyChain. */
-    fun create(alias: String): KeyPair
+    /** Generates an EC key on [curve] (a JCA name such as `secp521r1`) under [alias] in the KeyChain. */
+    fun create(alias: String, curve: String): KeyPair
 
     /** Stores the issued chain (leaf first, no root) with the key and grants the key to Wi-Fi. */
     fun store(alias: String, chain: List<X509Certificate>)
@@ -119,7 +119,7 @@ object NoWifiKeys : WifiKeys {
 
     override fun canDelete() = false
 
-    override fun create(alias: String): KeyPair =
+    override fun create(alias: String, curve: String): KeyPair =
         throw UnsupportedOperationException("Wi-Fi keys can't be made in the KeyChain")
 
     override fun store(alias: String, chain: List<X509Certificate>) =
@@ -1015,6 +1015,12 @@ class Enroller(
         val client = client(state)
         val profile = client.wifiProfile() ?: state.profile
             ?: throw IOException("The server has no Wi-Fi profile")
+        val curves = WifiKeyCurves.usable(profile.wifiKeyCurves)
+        if (curves.isEmpty()) {
+            throw IOException(
+                "The server accepts no Wi-Fi key this app can make (it accepts ${profile.wifiKeyCurves.joinToString()})",
+            )
+        }
 
         // The state to build on: with a KeyChain key, it already records the
         // alias before the key is made.
@@ -1027,25 +1033,33 @@ class Enroller(
             log("Checking whether Wi-Fi keys can go in the KeyChain failed: ${Errors.describe(e)}")
             false
         }
+        var curve = curves.first()
         if (keyChain) {
-            val newAlias = "wifi-" + UUID.randomUUID()
-            // Recorded before generating: a process that dies from here on
-            // leaves the key listed, and a later install moves it on to be
-            // deleted.
-            base = state.copy(pendingWifiKeyAliases = state.pendingWifiKeyAliases + newAlias)
-            store.save(base)
-            try {
-                keyPair = wifiKeys.create(newAlias)
-                alias = newAlias
-            } catch (e: Exception) {
-                log("Generating the Wi-Fi key in the KeyChain failed; using a software key: ${Errors.describe(e)}")
-                base = dropFailedWifiKey(base, newAlias)
+            // The strongest curve the phone's KeyChain can make.
+            for (candidate in curves) {
+                val newAlias = "wifi-" + UUID.randomUUID()
+                // Recorded before generating: a process that dies from here on
+                // leaves the key listed, and a later install moves it on to be
+                // deleted.
+                base = base.copy(pendingWifiKeyAliases = base.pendingWifiKeyAliases + newAlias)
+                store.save(base)
+                try {
+                    keyPair = wifiKeys.create(newAlias, candidate)
+                    alias = newAlias
+                    curve = candidate
+                    break
+                } catch (e: Exception) {
+                    log("Generating a ${WifiKeyCurves.serverName(candidate)} Wi-Fi key in the KeyChain failed: ${Errors.describe(e)}")
+                    base = dropFailedWifiKey(base, newAlias)
+                }
             }
+            if (keyPair == null) log("Using a software Wi-Fi key")
         }
         val pair = keyPair ?: KeyPairGenerator.getInstance("EC")
-            .apply { initialize(ECGenParameterSpec("secp384r1")) }
+            .apply { initialize(ECGenParameterSpec(curve)) }
             .generateKeyPair()
-        log(if (alias != null) "Wi-Fi key generated in the KeyChain" else "Wi-Fi key generated in software")
+        val curveName = WifiKeyCurves.serverName(curve)
+        log(if (alias != null) "Wi-Fi key ($curveName) generated in the KeyChain" else "Wi-Fi key ($curveName) generated in software")
 
         val identity = Certs.commonName(state.deviceChain[0])
         val (chain, wifiIdentity) = try {

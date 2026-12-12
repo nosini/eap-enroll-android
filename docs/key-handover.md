@@ -143,4 +143,8 @@ but requires generating or exporting the private key outside Wi-Fi.
   joining of suggestions for that SSID until the user selects the network
   in Wi-Fi settings or turns Wi-Fi off and on.
 - Without `WifiEnterpriseConfig.setMinimumTlsVersion()`, Android allows
-  TLS 1.0; the app sets `TLS_V1_2` on Android 14 and later.
+  TLS 1.0; the app sets `TLS_V1_2` on Android 14 and later, and
+  `TLS_V1_3` for a P-521 key. In TLS 1.2 a RADIUS server accepts a client
+  key only on a curve the client offers for key exchange (RFC 8422), and
+  Android's BoringSSL offers no P-521 group; TLS 1.3 has no such check,
+  and BoringSSL signs with `ecdsa_secp521r1_sha512`.

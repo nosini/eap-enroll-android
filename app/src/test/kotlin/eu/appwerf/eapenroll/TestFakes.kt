@@ -174,6 +174,12 @@ class FakeWifiKeys : WifiKeys {
     /** Every alias [delete] was called with, whether it existed or not. */
     val deleted = ArrayList<String>()
 
+    /** The curve of every [create] call, in order, including failed ones. */
+    val curves = ArrayList<String>()
+
+    /** Curves [create] refuses, as a phone's KeyChain that can't make them would. */
+    var refusedCurves = emptySet<String>()
+
     var availableFailure: Exception? = null
     var createFailure: Exception? = null
     var storeFailure: Exception? = null
@@ -192,9 +198,11 @@ class FakeWifiKeys : WifiKeys {
         return deletable ?: available
     }
 
-    override fun create(alias: String): KeyPair {
+    override fun create(alias: String, curve: String): KeyPair {
+        curves += curve
         createFailure?.let { throw it }
-        val keyPair = TestPki.keyPair("secp384r1")
+        if (curve in refusedCurves) throw IllegalStateException("The KeyChain can't make $curve keys")
+        val keyPair = TestPki.keyPair(curve)
         keys[alias] = keyPair
         created += keyPair
         return keyPair

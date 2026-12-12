@@ -87,11 +87,16 @@ object RequestSignature {
     private fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
 }
 
-/** The Wi-Fi network the certificates are for, from `wifi/profile`. */
+/**
+ * The Wi-Fi network the certificates are for, from `wifi/profile`.
+ * [wifiKeyCurves] are the curves the server accepts for Wi-Fi keys, as it
+ * names them, strongest first; P-384 for a server that doesn't say.
+ */
 data class WifiProfile(
     val ssid: String,
     val serverDomain: String,
     val serverCaCertificates: List<X509Certificate>,
+    val wifiKeyCurves: List<String> = WifiKeyCurves.DEFAULT,
 )
 
 /**

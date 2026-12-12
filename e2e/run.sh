@@ -18,7 +18,9 @@ mkdir -p "$OUT"
 # EndToEndTest moves the app's clock 300 days ahead to make the device
 # credential due, while the server issues on real time: Wi-Fi certificates
 # issued after the jump must still be valid on the app's clock.
-"$OUT/e2e-harness" -dir "$OUT/run" -eap-enroll "$BIN" -wifi-ttl 8760h >"$OUT/harness.log" 2>&1 &
+# The server accepts P-384 and P-521 Wi-Fi keys, so the app's choice of
+# the stronger curve is tested too.
+"$OUT/e2e-harness" -dir "$OUT/run" -eap-enroll "$BIN" -wifi-ttl 8760h -wifi-key-curves P-384,P-521 >"$OUT/harness.log" 2>&1 &
 HARNESS=$!
 trap 'kill $HARNESS 2>/dev/null; wait $HARNESS 2>/dev/null; rm -f "$OUT/run/control"' EXIT
 for _ in $(seq 100); do

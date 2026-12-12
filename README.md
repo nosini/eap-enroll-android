@@ -195,6 +195,11 @@ the key by alias. The app switches to that path with the next Wi-Fi
 certificate, at the next renewal or with **Renew certificate**. The main
 screen says which kind of key the current certificate uses.
 
+The enrollment server says which curves it accepts for the Wi-Fi key, and
+the app uses the strongest one the phone can make: EC P-521 or P-384. With
+a P-521 key the network needs EAP-TLS 1.3 on the RADIUS server, since the
+phone then refuses older TLS versions.
+
 The app authenticates to the enrollment server with a separate device
 credential, whose key stays in the phone's StrongBox or TEE. RADIUS never
 accepts that credential, and the server can require proof by hardware key

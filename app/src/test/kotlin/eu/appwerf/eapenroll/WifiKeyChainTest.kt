@@ -1,5 +1,7 @@
 package eu.appwerf.eapenroll
 
+import java.security.interfaces.ECPrivateKey
+import java.security.interfaces.ECPublicKey
 import java.util.Date
 import org.json.JSONObject
 import org.junit.After
@@ -22,7 +24,7 @@ class WifiKeyChainTest {
     private val day = 86_400_000L
     private val deviceCa = server.deviceCa
     private val wifiCa = TestPki.root("Wi-Fi CA")
-    private val profile = WifiProfile("Example Net", "radius.example.org", listOf(TestPki.root("RADIUS CA").cert))
+    private var profile = WifiProfile("Example Net", "radius.example.org", listOf(TestPki.root("RADIUS CA").cert))
     private val link = SetupUri.parse(
         "eapenroll://setup?v=1&url=${server.url}&ca=${server.caFingerprint}&code=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
     )
@@ -142,6 +144,63 @@ class WifiKeyChainTest {
         assertFalse(secondAlias in wifiKeys.deleted)
         assertEquals(secondAlias, state.wifiKeyAlias)
         assertTrue(state.oldWifiKeyAliases.isEmpty())
+    }
+
+    @Test
+    fun theKeyChainKeyIsOnTheStrongestCurveTheServerAccepts() {
+        profile = profile.copy(wifiKeyCurves = listOf("P-384", "P-521"))
+        issuingEverything()
+        assertEquals(Enroller.Outcome.OK, enroller().setup(link))
+
+        assertEquals(listOf("secp521r1"), wifiKeys.curves)
+        val install = wifi.installs.single()
+        assertTrue(install.key is WifiKey.InKeyChain)
+        assertEquals(521, (install.chain[0].publicKey as ECPublicKey).params.curve.field.fieldSize)
+    }
+
+    @Test
+    fun aCurveTheKeyChainCantMakeFallsBackToTheNextInTheKeyChain() {
+        profile = profile.copy(wifiKeyCurves = listOf("P-521", "P-384"))
+        wifiKeys.refusedCurves = setOf("secp521r1")
+        issuingEverything()
+        assertEquals(Enroller.Outcome.OK, enroller().setup(link))
+
+        assertEquals(listOf("secp521r1", "secp384r1"), wifiKeys.curves)
+        val install = wifi.installs.single()
+        assertTrue(install.key is WifiKey.InKeyChain)
+        assertEquals(384, (install.chain[0].publicKey as ECPublicKey).params.curve.field.fieldSize)
+        val state = store.load()!!
+        // The refused attempt's alias is gone again.
+        assertEquals(1, wifiKeys.deleted.size)
+        assertFalse(wifiKeys.deleted.single() == state.wifiKeyAlias)
+        assertTrue(state.pendingWifiKeyAliases.isEmpty())
+        assertTrue(state.oldWifiKeyAliases.isEmpty())
+    }
+
+    @Test
+    fun aSoftwareKeyIsOnTheStrongestCurveTheServerAccepts() {
+        profile = profile.copy(wifiKeyCurves = listOf("P-521"))
+        wifiKeys.available = false
+        issuingEverything()
+        assertEquals(Enroller.Outcome.OK, enroller().setup(link))
+
+        assertTrue(wifiKeys.curves.isEmpty())
+        val key = wifi.installs.single().key as WifiKey.Imported
+        assertEquals(521, (key.privateKey as ECPrivateKey).params.curve.field.fieldSize)
+    }
+
+    @Test
+    fun noCurveInCommonSendsNoRequest() {
+        profile = profile.copy(wifiKeyCurves = listOf("P-256"))
+        issuingEverything()
+        val normal = server.answer
+        val paths = ArrayList<String>()
+        server.answer = { paths += it.path; normal(it) }
+        assertEquals(Enroller.Outcome.RETRY, enroller().setup(link))
+
+        assertFalse("wifi/simpleenroll" in paths)
+        assertTrue(wifiKeys.curves.isEmpty())
+        assertTrue(wifi.installs.isEmpty())
     }
 
     @Test

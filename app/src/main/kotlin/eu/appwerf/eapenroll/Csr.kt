@@ -10,10 +10,12 @@ object Csr {
     private const val OID_COMMON_NAME = "2.5.4.3"
     private const val OID_ECDSA_SHA256 = "1.2.840.10045.4.3.2"
     private const val OID_ECDSA_SHA384 = "1.2.840.10045.4.3.3"
+    private const val OID_ECDSA_SHA512 = "1.2.840.10045.4.3.4"
 
     /**
      * Returns the DER-encoded request with subject CN=[commonName].
-     * P-384 keys are signed with SHA-384, smaller keys with SHA-256.
+     * P-521 keys are signed with SHA-512, P-384 keys with SHA-384, smaller
+     * keys with SHA-256.
      */
     fun create(keyPair: KeyPair, commonName: String): ByteArray {
         require(commonName.isNotBlank()) { "Common name is empty" }
@@ -31,11 +33,11 @@ object Csr {
             Der.contextConstructed(0),
         )
 
-        val p384 = publicKey.params.curve.field.fieldSize > 256
-        val (algorithm, oid) = if (p384) {
-            "SHA384withECDSA" to OID_ECDSA_SHA384
-        } else {
-            "SHA256withECDSA" to OID_ECDSA_SHA256
+        val bits = publicKey.params.curve.field.fieldSize
+        val (algorithm, oid) = when {
+            bits > 384 -> "SHA512withECDSA" to OID_ECDSA_SHA512
+            bits > 256 -> "SHA384withECDSA" to OID_ECDSA_SHA384
+            else -> "SHA256withECDSA" to OID_ECDSA_SHA256
         }
         val signature = Signature.getInstance(algorithm).run {
             initSign(keyPair.private)

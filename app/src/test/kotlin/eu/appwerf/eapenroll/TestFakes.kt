@@ -238,6 +238,11 @@ class RecordingWifi : WifiInstaller {
     /** What [isInstalled] answers; set to false to simulate Android removing the suggestion. */
     var installed = true
 
+    /** What [supportsTls13] answers; false is a phone below Android 14 or without Wi-Fi TLS 1.3. */
+    var tls13 = true
+
+    override fun supportsTls13() = tls13
+
     override fun install(profile: WifiProfile, wpa3: Boolean, identity: String, key: WifiKey, chain: List<X509Certificate>) {
         installFailure?.let { throw it }
         installs += Install(profile, wpa3, identity, key, chain)

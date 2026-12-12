@@ -81,10 +81,13 @@ object WifiKeyCurves {
 
     /**
      * The JCA names of the curves both the server ([serverCurves]) and the
-     * app accept, strongest first. Empty if there are none.
+     * app accept, strongest first. Empty if there are none. P-521 only with
+     * [tls13]: in TLS 1.2 the RADIUS server checks the client key's curve
+     * against the client's key exchange groups, and Android offers no
+     * P-521 group.
      */
-    fun usable(serverCurves: List<String>): List<String> =
-        KNOWN.filterKeys { it in serverCurves }.values.toList()
+    fun usable(serverCurves: List<String>, tls13: Boolean): List<String> =
+        KNOWN.filterKeys { it in serverCurves && (tls13 || it != "P-521") }.values.toList()
 
     /** The server's name for the JCA curve name [curve]. */
     fun serverName(curve: String): String = KNOWN.entries.first { it.value == curve }.key

@@ -90,6 +90,13 @@ fun interface WifiInstaller {
 
     /** Whether the app's network suggestion for [profile] is currently installed in Wi-Fi. */
     fun isInstalled(profile: WifiProfile): Boolean = true
+
+    /**
+     * Whether Wi-Fi can be held to EAP-TLS 1.3, which a P-521 key needs:
+     * Android 14 or later (the minimum TLS version) on a phone whose Wi-Fi
+     * supports TLS 1.3.
+     */
+    fun supportsTls13(): Boolean = true
 }
 
 /** The server accepts no Wi-Fi key this phone can use; a new release or server setting is needed. */
@@ -1023,7 +1030,12 @@ class Enroller(
         val client = client(state)
         val profile = client.wifiProfile() ?: state.profile
             ?: throw IOException("The server has no Wi-Fi profile")
-        val curves = WifiKeyCurves.usable(profile.wifiKeyCurves)
+        val tls13 = wifi.supportsTls13()
+        val curves = WifiKeyCurves.usable(profile.wifiKeyCurves, tls13)
+        if (!tls13 && "P-521" in profile.wifiKeyCurves) {
+            log("The server accepts P-521 Wi-Fi keys, but they need EAP-TLS 1.3, which this phone's Wi-Fi " +
+                "can't be held to (Android 14 or later with Wi-Fi TLS 1.3 support)")
+        }
         if (curves.isEmpty()) {
             throw NoUsableWifiKeyException(
                 "The server accepts no Wi-Fi key this phone can use (it accepts ${profile.wifiKeyCurves.joinToString()})",

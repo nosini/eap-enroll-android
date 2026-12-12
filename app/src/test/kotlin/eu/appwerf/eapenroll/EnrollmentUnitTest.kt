@@ -290,10 +290,13 @@ class StateJsonTest {
 
     @Test
     fun usableWifiKeyCurves() {
-        assertEquals(listOf("secp521r1", "secp384r1"), WifiKeyCurves.usable(listOf("P-384", "P-521")))
-        assertEquals(listOf("secp521r1"), WifiKeyCurves.usable(listOf("P-521")))
-        assertEquals(listOf("secp384r1"), WifiKeyCurves.usable(WifiKeyCurves.DEFAULT))
-        assertEquals(emptyList<String>(), WifiKeyCurves.usable(listOf("P-256", "ML-DSA-87")))
+        assertEquals(listOf("secp521r1", "secp384r1"), WifiKeyCurves.usable(listOf("P-384", "P-521"), tls13 = true))
+        assertEquals(listOf("secp521r1"), WifiKeyCurves.usable(listOf("P-521"), tls13 = true))
+        assertEquals(listOf("secp384r1"), WifiKeyCurves.usable(WifiKeyCurves.DEFAULT, tls13 = true))
+        assertEquals(emptyList<String>(), WifiKeyCurves.usable(listOf("P-256", "ML-DSA-87"), tls13 = true))
+        // Without EAP-TLS 1.3, P-521 is out.
+        assertEquals(listOf("secp384r1"), WifiKeyCurves.usable(listOf("P-521", "P-384"), tls13 = false))
+        assertEquals(emptyList<String>(), WifiKeyCurves.usable(listOf("P-521"), tls13 = false))
     }
 
     @Test

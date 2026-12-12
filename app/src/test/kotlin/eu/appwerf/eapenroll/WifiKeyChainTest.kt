@@ -204,6 +204,32 @@ class WifiKeyChainTest {
     }
 
     @Test
+    fun withoutWifiTls13TheKeyIsP384() {
+        profile = profile.copy(wifiKeyCurves = listOf("P-521", "P-384"))
+        wifi.tls13 = false
+        issuingEverything()
+        assertEquals(Enroller.Outcome.OK, enroller().setup(link))
+
+        assertEquals(listOf("secp384r1"), wifiKeys.curves)
+        assertEquals(384, (wifi.installs.single().chain[0].publicKey as ECPublicKey).params.curve.field.fieldSize)
+    }
+
+    @Test
+    fun withoutWifiTls13AP521OnlyServerGetsNoRequest() {
+        profile = profile.copy(wifiKeyCurves = listOf("P-521"))
+        wifi.tls13 = false
+        issuingEverything()
+        val normal = server.answer
+        val paths = ArrayList<String>()
+        server.answer = { paths += it.path; normal(it) }
+        assertEquals(Enroller.Outcome.LATER, enroller().setup(link))
+
+        assertFalse("wifi/simpleenroll" in paths)
+        assertTrue(wifiKeys.curves.isEmpty())
+        assertTrue(wifi.installs.isEmpty())
+    }
+
+    @Test
     fun aFailedKeyInTheKeyChainFallsBackToSoftware() {
         wifiKeys.createFailure = IllegalStateException("The KeyChain won't make the key")
         issuingEverything()

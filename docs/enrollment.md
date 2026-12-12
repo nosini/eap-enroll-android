@@ -14,9 +14,14 @@ what the app does with them. For automated client-server tests, see
 1. **Wi-Fi certificate**: CN = username, from the network's EAP CA. Its key
    is a new EC key for each certificate, on the strongest curve that both
    the server's `wifi_key_curves` in `wifi/profile` and the app accept:
-   P-521, then P-384 (P-384 for a server that doesn't send the list). If
-   they have no curve in common, the app requests no certificate and logs
-   which curves the server wants. In a work profile whose owner app
+   P-521, then P-384 (P-384 for a server that doesn't send the list).
+   P-521 only counts where Wi-Fi can be held to EAP-TLS 1.3 (Android 14 or
+   later, `WifiManager.isTlsV13Supported()`): in TLS 1.2 the RADIUS server
+   checks the client key's curve against the client's key exchange groups,
+   and Android offers no P-521 group. A P-521 key sets the network's
+   minimum TLS version to 1.3. If there is no curve in common, the app
+   requests no certificate, logs which curves the server wants, and leaves
+   it to the daily check. In a work profile whose owner app
    delegates certificate installation and selection, the key is generated
    in the KeyChain, non-exportable and in the phone's TEE, and Wi-Fi uses
    it by alias; a curve the KeyChain refuses falls back to the next one,

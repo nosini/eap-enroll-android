@@ -380,6 +380,9 @@ class PrefsStateStore(context: Context) : StateStore {
 class SuggestionInstaller(private val context: Context, private val log: (String) -> Unit = {}) : WifiInstaller {
     private val wifi = context.getSystemService(WifiManager::class.java)
 
+    override fun supportsTls13(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && wifi.isTlsV13Supported
+
     /**
      * Wi-Fi refuses suggestions while the user disallows the app's Wi-Fi
      * control (the app op behind STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED)

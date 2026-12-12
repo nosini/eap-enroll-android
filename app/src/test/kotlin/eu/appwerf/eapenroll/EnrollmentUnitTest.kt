@@ -283,7 +283,7 @@ class StateJsonTest {
         assertEquals(both, Profiles.fromJson(JSONObject(Profiles.toJson(both).toString())))
         // Unknown names are kept, so the app can say what the server wants.
         assertEquals(listOf("ML-DSA-87"), Profiles.parse(profile("""["ML-DSA-87"]""")).wifiKeyCurves)
-        for (bad in listOf("[]", "\"P-521\"", "[null]", "[521]", "null")) {
+        for (bad in listOf("[]", "\"P-521\"", "[null]", "[521]", "null", "[\"\"]", "[\"  \"]")) {
             assertThrows(bad, IllegalArgumentException::class.java) { Profiles.parse(profile(bad)) }
         }
     }

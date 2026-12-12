@@ -49,8 +49,8 @@ object Profiles {
         val curves = when (val value = json.opt("wifi_key_curves")) {
             null -> WifiKeyCurves.DEFAULT
             is JSONArray -> (0 until value.length()).map {
-                value.opt(it) as? String
-                    ?: throw IllegalArgumentException("Wi-Fi profile: a Wi-Fi key curve is not a string")
+                (value.opt(it) as? String)?.takeIf(String::isNotBlank)
+                    ?: throw IllegalArgumentException("Wi-Fi profile: a Wi-Fi key curve is not a name")
             }
             else -> throw IllegalArgumentException("Wi-Fi profile: wifi_key_curves is not a list")
         }

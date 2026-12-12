@@ -230,6 +230,23 @@ class WifiKeyChainTest {
     }
 
     @Test
+    fun aKeyChainThatMakesNoCurveFallsBackToASoftwareKeyOnTheStrongest() {
+        profile = profile.copy(wifiKeyCurves = listOf("P-521", "P-384"))
+        wifiKeys.refusedCurves = setOf("secp521r1", "secp384r1")
+        issuingEverything()
+        assertEquals(Enroller.Outcome.OK, enroller().setup(link))
+
+        assertEquals(listOf("secp521r1", "secp384r1"), wifiKeys.curves)
+        assertEquals(2, wifiKeys.deleted.size)
+        val key = wifi.installs.single().key as WifiKey.Imported
+        assertEquals(521, (key.privateKey as ECPrivateKey).params.curve.field.fieldSize)
+        val state = store.load()!!
+        assertNull(state.wifiKeyAlias)
+        assertTrue(state.pendingWifiKeyAliases.isEmpty())
+        assertTrue(state.oldWifiKeyAliases.isEmpty())
+    }
+
+    @Test
     fun aFailedKeyInTheKeyChainFallsBackToSoftware() {
         wifiKeys.createFailure = IllegalStateException("The KeyChain won't make the key")
         issuingEverything()

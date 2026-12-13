@@ -535,7 +535,7 @@ class MainActivity : Activity() {
             .setMessage(R.string.remove_text)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.remove) { _, _ -> removeEnrollment() }
-            .show()
+            .showProtected()
     }
 
     // Actions
@@ -609,7 +609,7 @@ class MainActivity : Activity() {
             .setMessage(lines.joinToString("\n\n"))
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.replace) { _, _ -> continueSetup(link) }
-            .show()
+            .showProtected()
     }
 
     private fun continueSetup(link: SetupUri) {

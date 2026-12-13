@@ -401,7 +401,7 @@ class ManualSetupActivity : Activity() {
                 }
             }
             .setOnDismissListener { removeSuggestionsPending = false }
-            .show()
+            .showProtected()
     }
 
     private fun deleteKey() {

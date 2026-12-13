@@ -1,6 +1,7 @@
 package eu.appwerf.eapenroll
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -41,4 +42,19 @@ object Ui {
     fun copy(context: Context, label: String, text: String) {
         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
     }
+}
+
+/**
+ * Shows the dialog with overlay protection. `setHideOverlayWindows` on an
+ * activity covers only its own window, not a dialog's, so the dialog window
+ * needs it too; the positive button also refuses touches while obscured.
+ */
+fun AlertDialog.Builder.showProtected(): AlertDialog {
+    val dialog = create()
+    // Before show(), so the window never appears without the flag.
+    dialog.window?.setHideOverlayWindows(true)
+    dialog.show()
+    // The buttons exist only once the dialog is shown.
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.filterTouchesWhenObscured = true
+    return dialog
 }

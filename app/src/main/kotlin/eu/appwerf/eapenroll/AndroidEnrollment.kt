@@ -54,7 +54,10 @@ class AndroidDeviceKeys(private val log: (String) -> Unit = {}) : DeviceKeys {
         }
         var strongBoxAvailable = true
         // StrongBox P-384 is tried first in each StrongBox attempt. Once it
-        // has failed in this call, the later attempts go straight to P-256.
+        // has failed without attestation (or StrongBox is unavailable), the
+        // later attempts go straight to P-256; a failed attested attempt may
+        // be a transient attestation failure, so the unattested attempt
+        // tries P-384 again.
         var strongBoxP384Failed = false
         var failure: Exception? = null
         for ((strongBox, attestationChallenge) in attempts) {
@@ -77,11 +80,22 @@ class AndroidDeviceKeys(private val log: (String) -> Unit = {}) : DeviceKeys {
                 } catch (e: Exception) {
                     runCatching { delete(alias) }
                     if (strongBoxP384) {
-                        // Any failure here may only mean this StrongBox has no
+                        // Only the failures the P-256 attempt below handles
+                        // may fall back here; anything else is unexpected and
+                        // is rethrown as it would be for P-256.
+                        if (e !is GeneralSecurityException && e !is ProviderException &&
+                            e !is StrongBoxUnavailableException) throw e
+                        // A failure here may only mean this StrongBox has no
                         // P-384 key: fall back to P-256 in this attempt. A
                         // StrongBoxUnavailableException from the P-256 attempt
-                        // below still marks StrongBox unavailable.
-                        strongBoxP384Failed = true
+                        // below still marks StrongBox unavailable. Latch the
+                        // failure only when StrongBox is unavailable or the
+                        // attempt had no attestation: with attestation it may
+                        // be transient, and the unattested attempt tries
+                        // P-384 again.
+                        if (e is StrongBoxUnavailableException || attestationChallenge == null) {
+                            strongBoxP384Failed = true
+                        }
                         log("StrongBox has no P-384 key, using P-256: ${Errors.describe(e)}")
                         continue
                     }

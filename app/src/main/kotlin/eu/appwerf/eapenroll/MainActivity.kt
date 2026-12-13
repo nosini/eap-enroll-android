@@ -583,6 +583,36 @@ class MainActivity : Activity() {
             return
         }
         if (screen.busy || screen.pendingSetup != null) return
+        // Tapping Set up with an active enrollment replaces it, so the dialog
+        // confirms first; on confirmation the setup (and its local network
+        // permission request) continues as below. A stopped enrollment is
+        // already unusable, and a fresh setup has nothing to replace.
+        val current = snapshot?.state
+        if (current != null && current.problem != Problem.NEEDS_SETUP && current.problem != Problem.DISABLED) {
+            confirmReplace(current, link)
+            return
+        }
+        continueSetup(link)
+    }
+
+    private fun confirmReplace(current: EnrollmentState, link: SetupUri) {
+        val differences = setupLinkDifferences(
+            current.serverUrl, current.caFingerprint, link.serverUrl, link.caFingerprint,
+        )
+        val lines = buildList {
+            add(getString(R.string.replace_text, link.serverUrl, formatCaFingerprint(link.caFingerprint)))
+            if (differences.differentServer) add(getString(R.string.replace_different_server))
+            if (differences.differentCa) add(getString(R.string.replace_different_ca))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.replace_title)
+            .setMessage(lines.joinToString("\n\n"))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.replace) { _, _ -> continueSetup(link) }
+            .show()
+    }
+
+    private fun continueSetup(link: SetupUri) {
         // Asked for before the first request: the app can't tell whether the
         // server is on the local network, and a blocked connection only times
         // out. Setup goes ahead whatever the answer.
@@ -901,3 +931,25 @@ internal class PendingPermissions(val code: Int, val before: Map<String, Before>
  */
 internal fun openSettingsAfterDenial(requestedBefore: Boolean, rationaleBefore: Boolean, rationaleAfter: Boolean): Boolean =
     requestedBefore && !rationaleBefore && !rationaleAfter
+
+/** Which of a new setup link's server and CA differ from the current enrollment's. */
+internal class SetupLinkDifferences(val differentServer: Boolean, val differentCa: Boolean)
+
+/**
+ * The server URL and CA fingerprint in [linkServerUrl] and [linkCaFingerprint]
+ * compared with the current enrollment's: both sides are as stored from a
+ * setup link, so the server compares exactly and the fingerprint ignores case.
+ */
+internal fun setupLinkDifferences(
+    currentServerUrl: String,
+    currentCaFingerprint: String,
+    linkServerUrl: String,
+    linkCaFingerprint: String,
+): SetupLinkDifferences = SetupLinkDifferences(
+    currentServerUrl != linkServerUrl,
+    !currentCaFingerprint.equals(linkCaFingerprint, ignoreCase = true),
+)
+
+/** A SHA-256 fingerprint as colon-separated byte pairs, as `apksigner` prints it. */
+internal fun formatCaFingerprint(fingerprint: String): String =
+    fingerprint.uppercase().chunked(2).joinToString(":")

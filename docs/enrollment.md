@@ -135,6 +135,12 @@ eapenroll://setup?ca=<SHA-256 hex>&code=<one-time code>&url=https://enroll.examp
   needs a tap on "Set up", so a link opened from elsewhere
   can't enroll the phone by itself.
 - The link can also be pasted.
+- Tapping "Set up" while an enrollment is active asks to confirm replacing
+  it first, showing the new link's server URL and CA fingerprint and
+  whether either differs from the current enrollment's. A stopped
+  enrollment (a new setup link is needed, or the device disabled) is
+  replaced without that dialog, as is a first setup, and the local network
+  permission request still comes only after the confirmation.
 - The app trusts only the CA with that fingerprint for the server, taken
   from the server's own chain; no trust on first use. The code is never
   logged.

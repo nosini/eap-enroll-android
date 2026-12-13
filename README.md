@@ -74,8 +74,12 @@ of the release:
 3. If the network is WPA3-Enterprise only, turn on **WPA3-Enterprise only
    network**. The server doesn't tell the app this. The choice stays with
    the enrollment; changing it takes a new setup.
-4. Tap **Set up**. The app gets its device credential, the network's
-   settings and the first Wi-Fi certificate, and adds the network to Wi-Fi.
+4. Tap **Set up**. If the phone is already enrolled, the app first asks to
+   confirm replacing the current enrollment: the dialog shows the new
+   link's server and CA fingerprint and says whether either differs from
+   the current enrollment's. Tap **Replace** to continue. Then the app
+   gets its device credential, the network's settings and the first Wi-Fi
+   certificate, and adds the network to Wi-Fi.
 5. Android asks whether to allow the suggested network. Allow it. The phone
    then connects to the network on its own; Wi-Fi settings show it as
    "Connected via EAP Enroll".

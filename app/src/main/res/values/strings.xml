@@ -27,6 +27,11 @@
     <string name="manual_link">No enrollment server? Set up manually</string>
     <string name="link_filled_in">Setup link for %1$s filled in. Tap Set up to continue.</string>
     <string name="clipboard_empty">The clipboard is empty.</string>
+    <string name="replace_title">Replace the current enrollment?</string>
+    <string name="replace_text">The new setup link is for server %1$s with CA SHA-256 %2$s. Replacing ends the current enrollment on this phone.</string>
+    <string name="replace_different_server">This link is for a different server than the current enrollment.</string>
+    <string name="replace_different_ca">This link is for a different CA than the current enrollment.</string>
+    <string name="replace">Replace</string>
 
     <!-- Status -->
     <string name="status_working">Working…</string>

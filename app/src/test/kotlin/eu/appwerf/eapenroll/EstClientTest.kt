@@ -143,6 +143,8 @@ class EstHttpTest {
             "Content-Length: 5\r\nContent-Length: 6\r\n",
             "Content-Length: nope\r\n",
             "Content-Length: -1\r\n",
+            "Content-Length: +5\r\n",
+            "Content-Length: 99999999999999999999999\r\n",
         )) {
             RawTlsServer { connection ->
                 connection.readRequest()
@@ -157,7 +159,31 @@ class EstHttpTest {
     }
 
     @Test
-    fun combinesTransferEncodingLines() {
+    fun refusesUnsupportedTransferEncodings() {
+        for (encoding in listOf("gzip", "chunked, gzip", "gzip, chunked", "chunked, chunked", "chunkedd")) {
+            RawTlsServer { connection ->
+                connection.readRequest()
+                connection.write(answer(json, "Transfer-Encoding: $encoding\r\n"))
+            }.use { server ->
+                val e = assertThrows(encoding, IOException::class.java) {
+                    EstClient(server.url, server.caFingerprint).wifiProfile()
+                }
+                assertTrue(encoding, e.message!!.contains("Transfer-Encoding"))
+            }
+        }
+        // Two Transfer-Encoding lines combine to "gzip, chunked".
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write(answer(json, "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n"))
+        }.use { server ->
+            assertThrows(IOException::class.java) {
+                EstClient(server.url, server.caFingerprint).wifiProfile()
+            }
+        }
+    }
+
+    @Test
+    fun acceptsTransferEncodingChunkedInAnyCase() {
         RawTlsServer { connection ->
             connection.readRequest()
             val first = json.substring(0, 10)
@@ -166,11 +192,33 @@ class EstHttpTest {
                 answer(
                     "${Integer.toHexString(first.length)}\r\n$first\r\n" +
                         "${Integer.toHexString(second.length)}\r\n$second\r\n0\r\n\r\n",
-                    "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n",
+                    "Transfer-Encoding: Chunked\r\n",
                 ),
             )
         }.use { server ->
             assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+        }
+    }
+
+    @Test
+    fun refusesBadChunkSizes() {
+        val first = json.substring(0, 10)
+        val second = json.substring(10)
+        for (size in listOf("+a", "-a", "zz", "fffffffffffffffff")) {
+            RawTlsServer { connection ->
+                connection.readRequest()
+                connection.write(
+                    answer(
+                        "$size\r\n$first\r\n${Integer.toHexString(second.length)}\r\n$second\r\n0\r\n\r\n",
+                        "Transfer-Encoding: chunked\r\n",
+                    ),
+                )
+            }.use { server ->
+                val e = assertThrows(size, IOException::class.java) {
+                    EstClient(server.url, server.caFingerprint).wifiProfile()
+                }
+                assertTrue(size, e.message!!.contains("Bad chunk size"))
+            }
         }
     }
 

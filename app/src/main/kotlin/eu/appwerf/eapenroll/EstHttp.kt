@@ -265,15 +265,18 @@ internal class EstHttp(
         if (method == "HEAD" || status == 204 || status == 304) {
             return Response(status, reason, responseHeaders, ByteArray(0))
         }
+        // Only chunked transfer coding is understood, on its own: gzip
+        // (alone or combined with chunked) is refused rather than read
+        // as if it were the plain body. Chunked wins over Content-Length
+        // when both are present.
         val transferEncoding = responseHeaders["transfer-encoding"]
         val bodyInput: InputStream = when {
-            // Chunked wins over Content-Length when both are present.
-            transferEncoding?.split(',')?.any { it.trim().equals("chunked", ignoreCase = true) } == true ->
-                ChunkedInputStream(input)
-            else -> {
+            transferEncoding == null -> {
                 val length = responseHeaders["content-length"]?.toLong()
                 if (length != null) LengthInputStream(input, length) else input
             }
+            transferEncoding.equals("chunked", ignoreCase = true) -> ChunkedInputStream(input)
+            else -> throw IOException("Unsupported Transfer-Encoding: ${Untrusted.text(transferEncoding)}")
         }
         val body = if (status in 200..299) {
             Streams.readLimited(bodyInput, MAX_RESPONSE, "The response")
@@ -302,9 +305,12 @@ internal class EstHttp(
             // headers keep the first value.
             when (name) {
                 "content-length" -> {
+                    // Digits only: toLongOrNull also accepts a sign.
+                    if (value.isEmpty() || value.any { it !in '0'..'9' }) {
+                        throw IOException("Bad Content-Length: ${Untrusted.text(value)}")
+                    }
                     val length = value.toLongOrNull()
                         ?: throw IOException("Bad Content-Length: ${Untrusted.text(value)}")
-                    if (length < 0) throw IOException("Negative Content-Length")
                     val previous = headers[name]
                     if (previous != null && previous != length.toString()) {
                         throw IOException("Conflicting Content-Length headers")
@@ -471,9 +477,13 @@ internal class EstHttp(
 
         private fun nextChunk(): Boolean {
             val line = readLine(input, MAX_LINE)
-            val size = line.substringBefore(';').trim().toLongOrNull(16)
+            // Hex digits only: toLongOrNull(16) also accepts a sign.
+            val sizeText = line.substringBefore(';').trim()
+            if (sizeText.isEmpty() || sizeText.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) {
+                throw IOException("Bad chunk size in the HTTP response")
+            }
+            val size = sizeText.toLongOrNull(16)
                 ?: throw IOException("Bad chunk size in the HTTP response")
-            if (size < 0) throw IOException("Bad chunk size in the HTTP response")
             remaining = size
             if (size > 0) return true
             var trailerBytes = 0

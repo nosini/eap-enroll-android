@@ -245,6 +245,36 @@ class EstHttpTest {
     }
 
     @Test
+    fun unexpectedResponseTypesAreSanitized() {
+        val type = "text/plain\u0001\u0085 ${"x".repeat(300)}"
+        fun assertSanitized(message: String) {
+            assertTrue(message, message.contains("Unexpected response type"))
+            assertTrue(message, message.contains("\uFFFD"))
+            assertTrue(message, message.none { it.code < 0x20 || it.code == 0x7F || it.code in 0x80..0x9F })
+            assertTrue(message, message.length < 300)
+        }
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\n\r\n{}")
+        }.use { server ->
+            val e = assertThrows(IOException::class.java) {
+                EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
+            }
+            assertSanitized(e.message!!)
+        }
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write("HTTP/1.1 200 OK\r\nContent-Type: $type\r\n\r\n{}")
+        }.use { server ->
+            val e = assertThrows(IOException::class.java) {
+                EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser)
+                    .wifiCaCertificates()
+            }
+            assertSanitized(e.message!!)
+        }
+    }
+
+    @Test
     fun refusesARequestWhoseClientCertificateWasNotTaken() {
         // RawTlsServer never asks for a client certificate, so an
         // authenticated request must fail after the handshake and write

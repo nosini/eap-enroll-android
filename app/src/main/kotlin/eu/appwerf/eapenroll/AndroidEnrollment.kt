@@ -481,7 +481,7 @@ object Enrollment {
     ): Enroller {
         val app = context.applicationContext
         // toLogcat is false above: both writes to logcat already.
-        val both: (String) -> Unit = { Log.i(TAG, it); log(it) }
+        val both: (String) -> Unit = { Log.i(TAG, Untrusted.logText(it)); log(it) }
         return Enroller(
             AndroidDeviceKeys(both), SuggestionInstaller(app, both), PrefsStateStore(app), both,
             elapsedClock = SystemClock::elapsedRealtime,

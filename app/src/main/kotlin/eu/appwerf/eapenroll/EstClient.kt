@@ -219,7 +219,9 @@ class EstClient(
         }
         val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()
         if (type != "application/json") {
-            throw IOException("Unexpected response type ${response.contentType} for wifi/profile")
+            throw IOException(
+                "Unexpected response type ${response.contentType?.let { Untrusted.text(it) }} for wifi/profile",
+            )
         }
         return Profiles.parse(response.body)
     }
@@ -326,7 +328,7 @@ class EstClient(
     private fun certificates(response: Response): List<X509Certificate> {
         val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()
         if (type != "application/pkcs7-mime") {
-            throw IOException("Unexpected response type ${response.contentType}")
+            throw IOException("Unexpected response type ${response.contentType?.let { Untrusted.text(it) }}")
         }
         return Pkcs7.fromEstBody(response.body)
     }

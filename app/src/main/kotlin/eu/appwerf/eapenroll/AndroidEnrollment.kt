@@ -30,15 +30,16 @@ import java.util.UUID
 import org.json.JSONObject
 
 /**
- * Device credential keys in the Android Keystore: EC P-384 in the TEE, EC
- * P-256 in StrongBox (StrongBox usually only has P-256), non-exportable.
+ * Device credential keys in the Android Keystore: EC P-384 in the TEE, or in
+ * StrongBox where StrongBox can make it (otherwise EC P-256 in StrongBox),
+ * non-exportable.
  *
  * With a challenge, the key gets a hardware key attestation, which the
- * server may require. Tried in this order: StrongBox with attestation, TEE
- * with attestation, then without attestation (StrongBox, TEE). Attestation
- * can fail for reasons that pass, e.g. while the phone has no remotely
- * provisioned attestation keys; a server that requires it then refuses the
- * request and the app retries later.
+ * server may require. Tried in this order: StrongBox with attestation
+ * (P-384 first, then P-256), TEE with attestation, then without attestation
+ * (StrongBox, TEE). Attestation can fail for reasons that pass, e.g. while
+ * the phone has no remotely provisioned attestation keys; a server that
+ * requires it then refuses the request and the app retries later.
  */
 class AndroidDeviceKeys(private val log: (String) -> Unit = {}) : DeviceKeys {
     override fun create(challenge: ByteArray?): String {
@@ -52,36 +53,60 @@ class AndroidDeviceKeys(private val log: (String) -> Unit = {}) : DeviceKeys {
             add(false to null)
         }
         var strongBoxAvailable = true
+        // StrongBox P-384 is tried first in each StrongBox attempt. Once it
+        // has failed in this call, the later attempts go straight to P-256.
+        var strongBoxP384Failed = false
         var failure: Exception? = null
         for ((strongBox, attestationChallenge) in attempts) {
             if (strongBox && !strongBoxAvailable) continue
-            val error: Exception = try {
-                generate(alias, strongBox, attestationChallenge)
-                val attested = attestation(alias)?.let { "attested, chain of ${it.size}" } ?: "not attested"
-                log("Device key generated (${describe(alias)}, $attested)")
-                return alias
-            } catch (e: StrongBoxUnavailableException) {
-                strongBoxAvailable = false
-                runCatching { delete(alias) }
-                continue
-            } catch (e: GeneralSecurityException) {
-                e
-            } catch (e: ProviderException) {
-                e
+            // Curves to try in this attempt, strongest first. A TEE key is
+            // P-384, which the server requires when it comes with an ML-DSA key.
+            val curves = buildList {
+                if (strongBox && !strongBoxP384Failed) {
+                    add("secp384r1" to KeyProperties.DIGEST_SHA384)
+                }
+                add(if (strongBox) "secp256r1" to KeyProperties.DIGEST_SHA256 else "secp384r1" to KeyProperties.DIGEST_SHA384)
             }
-            failure = error
-            log("Generating the device key in ${if (strongBox) "StrongBox" else "the TEE"} " +
-                "${if (attestationChallenge != null) "with" else "without"} attestation failed: ${Errors.describe(error)}")
-            runCatching { delete(alias) }
+            for ((curve, digest) in curves) {
+                val strongBoxP384 = strongBox && curve == "secp384r1"
+                try {
+                    generate(alias, strongBox, attestationChallenge, curve, digest)
+                    val attested = attestation(alias)?.let { "attested, chain of ${it.size}" } ?: "not attested"
+                    log("Device key generated (${describe(alias)}, $attested)")
+                    return alias
+                } catch (e: Exception) {
+                    runCatching { delete(alias) }
+                    if (strongBoxP384) {
+                        // Any failure here may only mean this StrongBox has no
+                        // P-384 key: fall back to P-256 in this attempt. A
+                        // StrongBoxUnavailableException from the P-256 attempt
+                        // below still marks StrongBox unavailable.
+                        strongBoxP384Failed = true
+                        log("StrongBox has no P-384 key, using P-256: ${Errors.describe(e)}")
+                        continue
+                    }
+                    if (e is StrongBoxUnavailableException) {
+                        strongBoxAvailable = false
+                        break
+                    }
+                    if (e !is GeneralSecurityException && e !is ProviderException) throw e
+                    failure = e
+                    log("Generating the device key in ${if (strongBox) "StrongBox" else "the TEE"} " +
+                        "${if (attestationChallenge != null) "with" else "without"} attestation failed: ${Errors.describe(e)}")
+                    break
+                }
+            }
         }
         throw failure ?: IllegalStateException("No way to generate the device key")
     }
 
-    private fun generate(alias: String, strongBox: Boolean, challenge: ByteArray?) {
-        // StrongBox usually only has P-256; a TEE key is P-384, which the
-        // server requires when it comes with an ML-DSA key.
-        val curve = if (strongBox) "secp256r1" else "secp384r1"
-        val digest = if (strongBox) KeyProperties.DIGEST_SHA256 else KeyProperties.DIGEST_SHA384
+    private fun generate(
+        alias: String,
+        strongBox: Boolean,
+        challenge: ByteArray?,
+        curve: String,
+        digest: String,
+    ) {
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec(curve))
             // The CSR uses the key's hash; NONE because the TLS stack hashes

@@ -32,8 +32,9 @@ what the app does with them. For automated client-server tests, see
    copy of the key.
 2. **Device credential**: a client certificate for the enrollment server
    only. Its key is an EC P-384 key in the app's Android Keystore
-   (non-exportable, in the TEE), or EC P-256 in StrongBox, which usually
-   only has P-256, and never leaves it. RADIUS never trusts it.
+   (non-exportable, in the TEE), or in StrongBox EC P-384 where StrongBox
+   can make it and otherwise EC P-256 (many StrongBox implementations only
+   have P-256), and never leaves it. RADIUS never trusts it.
 3. **ML-DSA key**: one ML-DSA-87 key per device credential, in the app's
    Android Keystore (TEE; StrongBox has no ML-DSA) and never exported. It
    signs every request made with the credential, binds the signature to
@@ -44,8 +45,10 @@ accepts only client certificates from its device CA, not the Wi-Fi
 certificate from the network's EAP CA, and the app holds no CA
 credentials or reusable secrets.
 
-The device key allows the digests NONE and SHA-384 for a P-384 key, or
-NONE and SHA-256 for a P-256 key in StrongBox: the CSR is signed with
+The device key allows the digests NONE and SHA-384 for a P-384 key (in the
+TEE, or in StrongBox where StrongBox can make one), or NONE and SHA-256
+for a P-256 key in StrongBox: the CSR picks its digest from the key's
+curve (SHA-384 for P-384, SHA-256 for P-256) and is signed with
 `SHA384withECDSA` or `SHA256withECDSA` to match, while the platform TLS
 stack (Conscrypt) hashes the handshake itself and signs the digest with
 `NONEwithECDSA`.
@@ -113,8 +116,10 @@ require attestation ignores the header.
 - Renewal: SHA-256 of the DER of the device credential the request is
   authenticated with. The challenge is fixed when the key is generated,
   which is why every renewal uses a new key.
-- Order of attempts: StrongBox with attestation, TEE with attestation, then
-  without attestation (StrongBox, TEE). Attestation can fail for a while,
+- Order of attempts: StrongBox with attestation (EC P-384 first, falling
+  back to EC P-256 in the same attempt when StrongBox has no P-384 key),
+  TEE with attestation, then without attestation (StrongBox, TEE).
+  Attestation can fail for a while,
   for example before the phone has remotely provisioned attestation keys. A
   server that requires attestation then refuses the request (400,
   `bad_attestation`) and the app tries again later; a refused attestation

@@ -119,7 +119,8 @@ handling. In summary:
    lifetime and role and ignores what the app puts in the CSR.
 2. **Renewal authentication**: the app generates a separate EC P-384
    device key in its own Android Keystore (non-exportable, in the TEE),
-   or EC P-256 in StrongBox, which usually only has P-256, with hardware
+   or EC P-384 in StrongBox where StrongBox can make it and otherwise
+   EC P-256 in StrongBox, with hardware
    key attestation, and uses its
    device certificate for mutual TLS to the enrollment server only. RADIUS
    never trusts it. Each device credential also has an ML-DSA-87 key that

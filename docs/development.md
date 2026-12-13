@@ -54,7 +54,12 @@ certificate for the workflow run through GitHub's OIDC token. It is the
 only job with `id-token: write`, and it never has the signing key; the
 release is published only after it succeeds. A re-run that rebuilds a
 draft's APK attests the new APK too, since an APK signature (ECDSA) is
-different on every build.
+different on every build. The build job checks that the APK verifies
+with signing scheme v2 or v3 and not v1 (JAR signing), outputs the
+APK's SHA-256, and the attest and release jobs compare the downloaded
+APK against that hash before going on. Checkouts don't persist their
+credentials in the local Git configuration; the check job's fetch of
+`main` works anonymously, as the repository is public.
 
 The repository has immutable releases turned on (**Settings → General →
 Releases**): once published, a release's APK and tag can't be changed or

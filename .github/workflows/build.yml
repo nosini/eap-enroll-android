@@ -31,6 +31,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The later `git fetch origin main` needs no credentials: this is
+          # a public repository, fetched anonymously over HTTPS.
+          persist-credentials: false
 
       - name: Read version
         id: version
@@ -82,8 +85,11 @@ jobs:
     outputs:
       apk: ${{ steps.apk.outputs.file }}
       artifact: ${{ steps.apk.outputs.artifact }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check signing configuration
         env:
@@ -156,6 +162,29 @@ jobs:
             echo "::error::signing certificate mismatch: expected $expected, got $actual"
             exit 1
           fi
+          # The APK signing certificate is the expected one; also require the
+          # signing schemes: v2 or v3 verified, and v1 (JAR signing) off, so
+          # nothing relies on the older, weaker scheme. --min-sdk-version is
+          # the app's minSdk (31 in app/build.gradle.kts).
+          output="$("$apksigner" verify --min-sdk-version 31 -v app/build/outputs/apk/release/app-release.apk)"
+          echo "$output"
+          if ! echo "$output" | grep -q '^Verified using v1 scheme (JAR signing): false$'; then
+            echo "::error::APK must not verify with v1 (JAR signing)"
+            exit 1
+          fi
+          if ! echo "$output" | grep -Eq '^Verified using v[23] scheme \(APK Signature Scheme v[23]\): true$'; then
+            echo "::error::APK must verify with v2 or v3"
+            exit 1
+          fi
+
+      # The later jobs download the APK as an artifact; they compare its
+      # SHA-256 with this hash before attesting or publishing it.
+      - name: Hash the APK
+        id: hash
+        run: |
+          set -euo pipefail
+          sha256=$(sha256sum app/build/outputs/apk/release/app-release.apk | cut -d ' ' -f 1)
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
       - name: Name the APK
         id: apk
@@ -193,6 +222,18 @@ jobs:
           name: ${{ needs.build.outputs.artifact }}
           path: dist
 
+      - name: Check the APK's SHA-256
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+          APK: ${{ needs.build.outputs.apk }}
+        run: |
+          set -euo pipefail
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::the build job output no APK SHA-256"
+            exit 1
+          fi
+          echo "$EXPECTED_SHA256  dist/$APK" | sha256sum -c -
+
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/${{ needs.build.outputs.apk }}
@@ -208,6 +249,18 @@ jobs:
         with:
           name: ${{ needs.build.outputs.artifact }}
           path: dist
+
+      - name: Check the APK's SHA-256
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+          APK: ${{ needs.build.outputs.apk }}
+        run: |
+          set -euo pipefail
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::the build job output no APK SHA-256"
+            exit 1
+          fi
+          echo "$EXPECTED_SHA256  dist/$APK" | sha256sum -c -
 
       - name: Publish release
         env:

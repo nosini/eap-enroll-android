@@ -72,7 +72,11 @@ internal class EstHttp(
                 deadline, method, path, contentType, body, bearer, headers, afterHandshake, uri, host, bareHost, port,
             )
         } catch (e: IOException) {
-            if (deadline.expired) throw IOException("The server took too long to answer", e)
+            if (deadline.expired) {
+                val timeout = SocketTimeoutException("The server took too long to answer")
+                timeout.initCause(e)
+                throw timeout
+            }
             throw e
         } finally {
             watchdog.cancel(false)
@@ -378,7 +382,14 @@ internal class EstHttp(
         }
 
         fun check(cause: Throwable? = null) {
-            if (expired || endMs - clock() <= 0) throw IOException("The server took too long to answer", cause)
+            if (expired || endMs - clock() <= 0) {
+                // A SocketTimeoutException, as Errors.describe() expects for
+                // the Nearby devices hint; a plain IOException hid it. The
+                // cause constructor it lacks is set with initCause().
+                val timeout = SocketTimeoutException("The server took too long to answer")
+                if (cause != null) timeout.initCause(cause)
+                throw timeout
+            }
         }
 
         /** The per-read timeout clamped to the remaining budget, at least 1 ms. */

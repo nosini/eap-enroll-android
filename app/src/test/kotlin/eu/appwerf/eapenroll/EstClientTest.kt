@@ -10,6 +10,7 @@ import java.net.Proxy
 import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.KeyStore
 import java.util.Collections
@@ -495,7 +496,7 @@ class EstHttpTest {
                 val context = EstTls.context("ab".repeat(32), null)
                 val http = EstHttp("https://localhost", EstTls.socketFactory(context, NoSessionTicketRefuser), deadlineMs = 1_000)
                 val started = System.nanoTime()
-                val e = assertThrows(IOException::class.java) {
+                val e = assertThrows(SocketTimeoutException::class.java) {
                     http.request("GET", "wifi/profile", null, null, null)
                 }
                 val elapsedMs = (System.nanoTime() - started) / 1_000_000
@@ -535,7 +536,7 @@ class EstHttpTest {
                 deadlineMs = 1_000,
             )
             val started = System.nanoTime()
-            val e = assertThrows(IOException::class.java) {
+            val e = assertThrows(SocketTimeoutException::class.java) {
                 http.request("GET", "wifi/profile", null, null, null)
             }
             val elapsedMs = (System.nanoTime() - started) / 1_000_000

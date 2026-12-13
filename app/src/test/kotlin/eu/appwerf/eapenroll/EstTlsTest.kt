@@ -40,6 +40,24 @@ class PinnedAnchorTest {
     }
 
     @Test
+    fun rejectsAPinnedCaThatMayNotSignCertificates() {
+        // 0x80 sets only digitalSignature: no keyCertSign (index 5).
+        val noSign = TestPki.root("No-sign CA", keyUsage = byteArrayOf(0x80.toByte()))
+        val server = TestPki.leaf(noSign, "localhost", serverAuth = true)
+        val e = assertThrows(CertificateException::class.java) {
+            pin(noSign).checkServerTrusted(arrayOf(server, noSign.cert), "ECDHE_ECDSA")
+        }
+        assertTrue(e.message!!, e.message!!.contains("may not sign certificates"))
+    }
+
+    @Test
+    fun acceptsAPinnedCaWithoutKeyUsage() {
+        val noExtension = TestPki.root("No key usage CA", keyUsage = null)
+        val server = TestPki.leaf(noExtension, "localhost", serverAuth = true)
+        pin(noExtension).checkServerTrusted(arrayOf(server, noExtension.cert), "ECDHE_ECDSA")
+    }
+
+    @Test
     fun rejectsTheCaAsTheServersCertificate() {
         val ca = TestPki.root("Pinned CA")
         assertThrows(CertificateException::class.java) { pin(ca).checkServerTrusted(arrayOf(ca.cert), "ECDHE_ECDSA") }

@@ -25,9 +25,14 @@ object TestPki {
         name: String,
         notBefore: Date = Date(System.currentTimeMillis() - 3_600_000),
         notAfter: Date = Date(System.currentTimeMillis() + 86_400_000),
+        /** The KeyUsage bits of a CA certificate, or null for no KeyUsage extension. */
+        keyUsage: ByteArray? = byteArrayOf(0x06),
     ): Issuer {
         val keys = keyPair()
-        return Issuer(certificate(name, keys, name, keys, ca = true, notBefore = notBefore, notAfter = notAfter), keys)
+        return Issuer(
+            certificate(name, keys, name, keys, ca = true, notBefore = notBefore, notAfter = notAfter, keyUsage = keyUsage),
+            keys,
+        )
     }
 
     fun intermediate(
@@ -36,9 +41,13 @@ object TestPki {
         keys: KeyPair = keyPair(),
         notBefore: Date = Date(System.currentTimeMillis() - 3_600_000),
         notAfter: Date = Date(System.currentTimeMillis() + 86_400_000),
+        keyUsage: ByteArray? = byteArrayOf(0x06),
     ): Issuer {
         return Issuer(
-            certificate(name, keys, parent.cert.subjectCn(), parent.keyPair, ca = true, notBefore = notBefore, notAfter = notAfter),
+            certificate(
+                name, keys, parent.cert.subjectCn(), parent.keyPair, ca = true,
+                notBefore = notBefore, notAfter = notAfter, keyUsage = keyUsage,
+            ),
             keys,
         )
     }
@@ -92,12 +101,13 @@ object TestPki {
         serverAuth: Boolean = false,
         altNames: List<String> = emptyList(),
         subjectName: ByteArray? = null,
+        keyUsage: ByteArray? = byteArrayOf(0x06),
     ): X509Certificate {
         val algorithm = Der.sequence(Der.oid("1.2.840.10045.4.3.2"))
         val extensions = ArrayList<ByteArray>()
         if (ca) {
             extensions += extension("2.5.29.19", true, Der.sequence(Der.tlv(0x01, byteArrayOf(0xff.toByte()))))
-            extensions += extension("2.5.29.15", true, Der.bitString(byteArrayOf(0x06)))
+            keyUsage?.let { extensions += extension("2.5.29.15", true, Der.bitString(it)) }
         } else {
             extensions += extension("2.5.29.19", true, Der.sequence())
             val eku = if (serverAuth) "1.3.6.1.5.5.7.3.1" else "1.3.6.1.5.5.7.3.2"

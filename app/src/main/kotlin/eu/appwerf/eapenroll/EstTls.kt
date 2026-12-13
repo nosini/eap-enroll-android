@@ -39,8 +39,8 @@ object EstTls {
      * The server sends that certificate in its chain; it becomes the only
      * trust anchor and the rest of the chain is checked against it with the
      * platform's normal PKIX validation. PKIX doesn't check a trust anchor
-     * itself, so the anchor's validity and that the server's certificate
-     * isn't a CA are checked here.
+     * itself, so the anchor's validity, its permission to sign certificates
+     * and that the server's certificate isn't a CA are checked here.
      *
      * In a handshake, the server's certificate must also be for the host
      * connected to, before the handshake goes on: with TLS 1.3 the client
@@ -64,6 +64,13 @@ object EstTls {
             } ?: throw CertificateException("The server's certificate chain doesn't contain the CA from the setup link")
             if (anchor.basicConstraints < 0) {
                 throw CertificateException("The certificate from the setup link is not a CA certificate")
+            }
+            // Nor does PKIX check the anchor's extensions: a KeyUsage
+            // without keyCertSign (index 5) may not sign the chain.
+            anchor.keyUsage?.let { usage ->
+                if (usage.size <= 5 || !usage[5]) {
+                    throw CertificateException("The certificate from the setup link may not sign certificates")
+                }
             }
             if (chain[0].basicConstraints >= 0) {
                 throw CertificateException("The server's certificate is a CA certificate")

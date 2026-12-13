@@ -142,7 +142,7 @@
     <string name="no_ca">None imported.</string>
     <string name="manual_key">Key and certificate request</string>
     <string name="curve_p384">P-384</string>
-    <string name="curve_p256">P-256</string>
+    <string name="curve_p521">P-521</string>
     <string name="generate">Generate key and CSR</string>
     <string name="share">Share</string>
     <string name="save">Save</string>

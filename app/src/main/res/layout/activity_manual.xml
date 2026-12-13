@@ -169,11 +169,11 @@
                         android:text="@string/curve_p384" />
 
                     <RadioButton
-                        android:id="@+id/curve_p256"
+                        android:id="@+id/curve_p521"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="16dp"
-                        android:text="@string/curve_p256" />
+                        android:text="@string/curve_p521" />
                 </RadioGroup>
 
                 <Button

@@ -37,7 +37,7 @@ class ManualSetupActivity : Activity() {
     private lateinit var identityField: EditText
     private lateinit var domainField: EditText
     private lateinit var wpa3Switch: Switch
-    private lateinit var p256Button: RadioButton
+    private lateinit var p521Button: RadioButton
     private lateinit var caSummary: TextView
     private lateinit var keySummary: TextView
     private lateinit var certSummary: TextView
@@ -70,7 +70,7 @@ class ManualSetupActivity : Activity() {
         identityField = findViewById(R.id.identity)
         domainField = findViewById(R.id.domain)
         wpa3Switch = findViewById(R.id.wpa3)
-        p256Button = findViewById(R.id.curve_p256)
+        p521Button = findViewById(R.id.curve_p521)
         caSummary = findViewById(R.id.ca_summary)
         keySummary = findViewById(R.id.key_summary)
         certSummary = findViewById(R.id.cert_summary)
@@ -130,7 +130,7 @@ class ManualSetupActivity : Activity() {
         identityField.setText(prefs.getString("identity", ""))
         domainField.setText(prefs.getString("domain", ""))
         wpa3Switch.isChecked = prefs.getBoolean(NetworkPrefs.WPA3, false)
-        p256Button.isChecked = prefs.getString("curve", CURVE_P384) == CURVE_P256
+        p521Button.isChecked = manualCurveOrDefault(prefs.getString("curve", CURVE_P384)) == CURVE_P521
     }
 
     /** Saves the form; throws if the domain isn't a valid host name, without saving anything. */
@@ -144,7 +144,7 @@ class ManualSetupActivity : Activity() {
             .putString("identity", identityField.text.toString().trim())
             .putString("domain", domain)
             .putBoolean(NetworkPrefs.WPA3, wpa3Switch.isChecked)
-            .putString("curve", if (p256Button.isChecked) CURVE_P256 else CURVE_P384)
+            .putString("curve", if (p521Button.isChecked) CURVE_P521 else CURVE_P384)
             .apply()
     }
 
@@ -190,7 +190,7 @@ class ManualSetupActivity : Activity() {
         val identity = prefs.getString("identity", "")!!
         check(identity.isNotEmpty()) { "Enter the username (EAP identity) first" }
         val replacing = vault.hasKey()
-        val curve = prefs.getString("curve", CURVE_P384)!!
+        val curve = manualCurveOrDefault(prefs.getString("curve", CURVE_P384))
         // Replaces the stored key only once the new one is stored.
         val keyPair = vault.generate(curve)
         // The certificate was for the previous key.
@@ -424,8 +424,6 @@ class ManualSetupActivity : Activity() {
             .joinToString("") { "%02x".format(it) }.take(32)
 
     private companion object {
-        const val CURVE_P384 = "secp384r1"
-        const val CURVE_P256 = "secp256r1"
         const val REQUEST_CA = 1
         const val REQUEST_CERT = 2
         const val REQUEST_SAVE_CSR = 3
@@ -434,3 +432,15 @@ class ManualSetupActivity : Activity() {
         const val SETTINGS_PACKAGE = "com.android.settings"
     }
 }
+
+private const val CURVE_P384 = "secp384r1"
+private const val CURVE_P521 = "secp521r1"
+
+/**
+ * The curve manual setup offers for a saved preference: P-521 and P-384 as
+ * saved, anything else (a P-256 saved by an older app version, or nothing)
+ * as P-384. Wi-Fi holds a P-521 key to TLS 1.3 (`WifiSetup.minimumTlsVersion`),
+ * and the vault's software generation takes `secp521r1` like the other curves.
+ */
+internal fun manualCurveOrDefault(saved: String?): String =
+    if (saved == CURVE_P521 || saved == CURVE_P384) saved else CURVE_P384

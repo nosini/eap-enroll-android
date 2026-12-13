@@ -144,6 +144,9 @@ eapenroll://setup?ca=<SHA-256 hex>&code=<one-time code>&url=https://enroll.examp
   the link (subject alternative names only, a wildcard for one label at
   most). The app checks this within the handshake, so a server with
   another name under the same CA never sees the device credential.
+  One request takes at most 90 seconds in total, from connecting to the
+  finished answer, so a proxy or server answering very slowly fails the
+  request instead of holding it (and the lock around renewals) open.
 - Setup never offers the device credential, even when the phone is
   already enrolled: the server checks a client certificate in the TLS
   handshake, and an expired one would fail the handshake before the code

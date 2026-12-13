@@ -10,7 +10,10 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -25,6 +28,10 @@ internal class EstHttp(
     private val serverUrl: String,
     private val socketFactory: SSLSocketFactory,
     private val resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    /** The total time one request may take, from connecting to the finished answer. */
+    private val deadlineMs: Long = DEFAULT_DEADLINE_MS,
+    /** A monotonic millisecond clock, injectable for tests. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     class Response(
         val status: Int,
@@ -54,7 +61,39 @@ internal class EstHttp(
         val host = uri.host ?: throw IOException("The server URL has no host")
         val bareHost = host.removeSurrounding("[", "]")
         val port = if (uri.port != -1) uri.port else 443
-        val socket = openTls(bareHost, port, uri)
+        val deadline = Deadline(deadlineMs, clock)
+        // Reads inside the TLS handshake don't go through this class, so
+        // a peer sending its handshake one byte at a time would only meet
+        // the per-read limit. Closing the socket at the deadline ends that,
+        // and anything else still blocked.
+        val watchdog = WATCHDOG.schedule({ deadline.expire() }, deadlineMs, TimeUnit.MILLISECONDS)
+        try {
+            return requestWithin(
+                deadline, method, path, contentType, body, bearer, headers, afterHandshake, uri, host, bareHost, port,
+            )
+        } catch (e: IOException) {
+            if (deadline.expired) throw IOException("The server took too long to answer", e)
+            throw e
+        } finally {
+            watchdog.cancel(false)
+        }
+    }
+
+    private fun requestWithin(
+        deadline: Deadline,
+        method: String,
+        path: String,
+        contentType: String?,
+        body: ByteArray?,
+        bearer: String?,
+        headers: Map<String, String>,
+        afterHandshake: (SSLSocket) -> Map<String, String>,
+        uri: URI,
+        host: String,
+        bareHost: String,
+        port: Int,
+    ): Response {
+        val socket = openTls(bareHost, port, uri, deadline)
         try {
             val requestHeaders = LinkedHashMap<String, String>()
             requestHeaders["Host"] = authority(host, port)
@@ -83,48 +122,52 @@ internal class EstHttp(
             out.write(CRLF)
             body?.let { out.write(it) }
 
+            deadline.check()
             // One write, so the request can't go out in pieces.
             BufferedOutputStream(socket.outputStream).apply {
                 write(out.toByteArray())
                 flush()
             }
-            return readResponse(BufferedInputStream(socket.inputStream), method)
+            val input = BufferedInputStream(DeadlineInputStream(socket.inputStream, socket, deadline))
+            return readResponse(input, method)
         } finally {
             runCatching { socket.close() }
         }
     }
 
-    private fun openTls(host: String, port: Int, uri: URI): SSLSocket {
+    private fun openTls(host: String, port: Int, uri: URI, deadline: Deadline): SSLSocket {
         val proxy = ProxySelector.getDefault()?.select(uri)?.firstOrNull()
         val plain = if (proxy == null) {
-            connect(host, port)
+            connect(host, port, deadline)
         } else when (proxy.type()) {
-            Proxy.Type.SOCKS -> connectThroughSocks(proxy, host, port)
+            Proxy.Type.SOCKS -> connectThroughSocks(proxy, host, port, deadline)
             Proxy.Type.HTTP -> {
                 val given = proxy.address() as? InetSocketAddress
                     ?: throw IOException("The HTTP proxy has no network address")
                 // Android's ProxySelector gives the proxy unresolved, even an
                 // IP literal: resolve it, trying every address.
-                val socket = connect(given.hostString, given.port)
+                val socket = connect(given.hostString, given.port, deadline)
                 try {
-                    socket.soTimeout = TIMEOUT_MS
-                    connectThroughProxy(socket, host, port)
+                    deadline.applyTo(socket)
+                    connectThroughProxy(socket, host, port, deadline)
                     socket
                 } catch (e: Exception) {
                     runCatching { socket.close() }
                     throw e
                 }
             }
-            else -> connect(host, port)
+            else -> connect(host, port, deadline)
         }
         var tls: SSLSocket? = null
         try {
+            deadline.check()
             // The plain socket is passed on so SNI and the handshake
             // session's peerHost are the host connected to: the pinned trust
             // manager checks the server certificate against it.
             tls = socketFactory.createSocket(plain, host, port, true) as SSLSocket
-            tls.soTimeout = TIMEOUT_MS
+            deadline.applyTo(tls)
             tls.startHandshake()
+            deadline.check()
             return tls
         } catch (e: Exception) {
             // Close the TLS socket when it exists: with autoClose it closes
@@ -141,17 +184,20 @@ internal class EstHttp(
      * order with a new socket per attempt. If all fail, the last error is
      * thrown with the earlier ones added as suppressed.
      */
-    private fun connect(host: String, port: Int): Socket {
+    private fun connect(host: String, port: Int, deadline: Deadline): Socket {
         val failures = ArrayList<IOException>()
         for (address in resolve(host)) {
+            val timeout = deadline.timeoutMs()
             val socket = Socket()
+            deadline.watch(socket)
             try {
-                socket.soTimeout = TIMEOUT_MS
-                socket.connect(InetSocketAddress(address, port), TIMEOUT_MS)
-                socket.soTimeout = TIMEOUT_MS
+                socket.soTimeout = timeout
+                socket.connect(InetSocketAddress(address, port), timeout)
+                deadline.applyTo(socket)
                 return socket
             } catch (e: IOException) {
                 runCatching { socket.close() }
+                deadline.check(e)
                 failures += e
             }
         }
@@ -160,28 +206,34 @@ internal class EstHttp(
     }
 
     /** Connects through a SOCKS proxy; the proxy resolves the target host. */
-    private fun connectThroughSocks(proxy: Proxy, host: String, port: Int): Socket {
+    private fun connectThroughSocks(proxy: Proxy, host: String, port: Int, deadline: Deadline): Socket {
         val socket = Socket(proxy)
+        deadline.watch(socket)
         try {
-            socket.soTimeout = TIMEOUT_MS
-            socket.connect(InetSocketAddress.createUnresolved(host, port), TIMEOUT_MS)
-            socket.soTimeout = TIMEOUT_MS
+            val timeout = deadline.timeoutMs()
+            socket.soTimeout = timeout
+            socket.connect(InetSocketAddress.createUnresolved(host, port), timeout)
+            deadline.applyTo(socket)
             return socket
         } catch (e: Exception) {
             runCatching { socket.close() }
+            deadline.check(e)
             throw e
         }
     }
 
     /** Sends CONNECT and reads the proxy's answer headers; the connection must be 2xx. */
-    private fun connectThroughProxy(socket: Socket, host: String, port: Int) {
+    private fun connectThroughProxy(socket: Socket, host: String, port: Int, deadline: Deadline) {
         val target = "${authorityHost(host)}:$port"
         val request = "CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+        deadline.check()
         BufferedOutputStream(socket.outputStream).apply {
             write(request)
             flush()
         }
-        val input = socket.inputStream
+        // Not buffered: bytes past the proxy's headers belong to the TLS
+        // handshake on the same socket, which wraps it directly.
+        val input = DeadlineInputStream(socket.inputStream, socket, deadline)
         val status = readLine(input, MAX_LINE)
         val code = parseStatus(status) ?: throw IOException("Bad answer from the HTTP proxy: $status")
         if (code !in 200..299) throw IOException("The HTTP proxy refused the connection: $status")
@@ -289,6 +341,87 @@ internal class EstHttp(
         require(value.none { it == '\r' || it == '\n' || it == '\u0000' }) { "Bad HTTP header value" }
     }
 
+    /**
+     * The total time one request may take: connecting (directly or through
+     * a proxy), the handshake, writing, and reading the whole answer. The
+     * per-read limit stays [TIMEOUT_MS]; each blocking step gets at most
+     * what is left of the total, so a peer answering one byte at a time
+     * under the per-read limit still runs out of time.
+     */
+    private class Deadline(private val limitMs: Long, clock: () -> Long) {
+        private val clock: () -> Long = clock
+        private val endMs = clock() + limitMs
+
+        @Volatile
+        var expired = false
+            private set
+
+        @Volatile
+        private var watched: Socket? = null
+
+        /** [socket] is closed if the deadline passes while it is in use. */
+        fun watch(socket: Socket) {
+            watched = socket
+            if (expired) runCatching { socket.close() }
+        }
+
+        /** From the watchdog thread: the time is up, so close the socket in use. */
+        fun expire() {
+            expired = true
+            runCatching { watched?.close() }
+        }
+
+        fun check(cause: Throwable? = null) {
+            if (expired || endMs - clock() <= 0) throw IOException("The server took too long to answer", cause)
+        }
+
+        /** The per-read timeout clamped to the remaining budget, at least 1 ms. */
+        fun timeoutMs(): Int {
+            check()
+            // At least 1 ms: a socket timeout of 0 would wait forever.
+            return minOf(TIMEOUT_MS.toLong(), endMs - clock()).toInt().coerceAtLeast(1)
+        }
+
+        fun applyTo(socket: Socket) {
+            watch(socket)
+            socket.soTimeout = timeoutMs()
+        }
+    }
+
+    /**
+     * Re-clamps the socket's timeout to the remaining budget before every
+     * read. Reads nothing ahead, so it is safe on a socket that is then
+     * wrapped for TLS.
+     */
+    private class DeadlineInputStream(
+        private val input: InputStream,
+        private val socket: Socket,
+        private val deadline: Deadline,
+    ) : InputStream() {
+        override fun read(): Int {
+            deadline.applyTo(socket)
+            return try {
+                input.read()
+            } catch (e: SocketTimeoutException) {
+                // The budget clamped this read: report the deadline, not
+                // the bare socket timeout. A timeout with budget left is
+                // the per-read limit and goes on as it is.
+                deadline.check(e)
+                throw e
+            }
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            deadline.applyTo(socket)
+            return try {
+                input.read(b, off, len)
+            } catch (e: SocketTimeoutException) {
+                deadline.check(e)
+                throw e
+            }
+        }
+    }
+
     /** Reads through a body of a known length. */
     private class LengthInputStream(private val input: InputStream, private var remaining: Long) : InputStream() {
         override fun read(): Int {
@@ -356,6 +489,12 @@ internal class EstHttp(
     }
 
     private companion object {
+        private const val DEFAULT_DEADLINE_MS = 90_000L
+
+        /** Closes sockets whose request ran past its deadline; one daemon thread for all requests. */
+        private val WATCHDOG = ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "EstHttp deadline").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
         private const val TIMEOUT_MS = 30_000
         private const val MAX_RESPONSE = 256 * 1024
         private const val MAX_ERROR_TEXT = 4096

@@ -262,10 +262,10 @@ class EstHttpTest {
         }.use { server ->
             val context = EstTls.context(server.caFingerprint, null)
             // Nothing listens on the first address; the second one is the server.
-            val http = EstHttp(server.url, EstTls.socketFactory(context)) { host ->
+            val http = EstHttp(server.url, EstTls.socketFactory(context), resolve = { host ->
                 assertEquals("localhost", host)
                 arrayOf(InetAddress.getByName("127.0.0.2"), InetAddress.getLoopbackAddress())
-            }
+            })
             val response = http.request("GET", "wifi/profile", null, null, null)
             assertEquals(200, response.status)
             assertEquals(profile, Profiles.parse(response.body))
@@ -316,6 +316,86 @@ class EstHttpTest {
                 }
                 assertEquals(listOf("localhost:${server.port}"), proxy.targets)
             }
+        }
+    }
+
+    @Test
+    fun aDrippingProxyIsCutOffAtTheDeadline() {
+        // A proxy answering CONNECT one byte per 200 ms stays well under
+        // the 30 s per-read limit, but must run out of the 1 s total.
+        val answer = "HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { proxy ->
+            Thread {
+                runCatching {
+                    proxy.accept().use { client ->
+                        val input = client.getInputStream()
+                        while (readLine(input).isNotEmpty()) {}
+                        val output = client.getOutputStream()
+                        for (byte in answer) {
+                            output.write(byte.toInt())
+                            output.flush()
+                            Thread.sleep(200)
+                        }
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+            val original = ProxySelector.getDefault()
+            try {
+                ProxySelector.setDefault(object : ProxySelector() {
+                    override fun select(uri: URI): List<Proxy> =
+                        listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", proxy.localPort)))
+
+                    override fun connectFailed(uri: URI, address: java.net.SocketAddress, failure: IOException) {}
+                })
+                val context = EstTls.context("ab".repeat(32), null)
+                val http = EstHttp("https://localhost", EstTls.socketFactory(context), deadlineMs = 1_000)
+                val started = System.nanoTime()
+                val e = assertThrows(IOException::class.java) {
+                    http.request("GET", "wifi/profile", null, null, null)
+                }
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                assertTrue(e.message!!, e.message!!.contains("took too long"))
+                assertTrue("dripping proxy held the request for $elapsedMs ms", elapsedMs < 5_000)
+            } finally {
+                ProxySelector.setDefault(original)
+            }
+        }
+    }
+
+    @Test
+    fun aDrippingHandshakeIsCutOffAtTheDeadline() {
+        // A server that starts a TLS record and then sends its body one byte
+        // per 200 ms: the handshake reads don't go through EstHttp's own
+        // streams, so only the watchdog can stop it at the 1 s total.
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            Thread {
+                runCatching {
+                    server.accept().use { client ->
+                        val output = client.getOutputStream()
+                        // A handshake record header announcing 16 KiB.
+                        output.write(byteArrayOf(0x16, 0x03, 0x03, 0x40, 0x00))
+                        output.flush()
+                        repeat(16 * 1024) {
+                            output.write(0)
+                            output.flush()
+                            Thread.sleep(200)
+                        }
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+            val context = EstTls.context("ab".repeat(32), null)
+            val http = EstHttp(
+                "https://localhost:${server.localPort}",
+                EstTls.socketFactory(context) { },
+                deadlineMs = 1_000,
+            )
+            val started = System.nanoTime()
+            val e = assertThrows(IOException::class.java) {
+                http.request("GET", "wifi/profile", null, null, null)
+            }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue(e.message!!, e.message!!.contains("took too long"))
+            assertTrue("dripping handshake held the request for $elapsedMs ms", elapsedMs < 5_000)
         }
     }
 

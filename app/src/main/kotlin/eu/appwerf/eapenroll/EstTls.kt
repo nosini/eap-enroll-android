@@ -114,9 +114,16 @@ object EstTls {
      * TLS 1.2 the client certificate (the username and the device's ID)
      * would go over the wire unencrypted.
      */
-    private class Tls13SocketFactory(private val factory: SSLSocketFactory) : SSLSocketFactory() {
+    private class Tls13SocketFactory(
+        private val factory: SSLSocketFactory,
+        private val refuseTickets: SessionTicketRefuser,
+    ) : SSLSocketFactory() {
         private fun Socket.tls13(): Socket = apply {
-            (this as? SSLSocket)?.enabledProtocols = arrayOf(TLS_1_3)
+            (this as? SSLSocket)?.let { socket ->
+                socket.enabledProtocols = arrayOf(TLS_1_3)
+                // Before the handshake, which is when a ticket could arrive.
+                refuseTickets.refuse(socket)
+            }
         }
 
         override fun getDefaultCipherSuites(): Array<String> = factory.defaultCipherSuites
@@ -180,8 +187,14 @@ object EstTls {
             )
         }
 
-    /** Sockets of [context] that speak TLS 1.3 only. */
-    fun socketFactory(context: SSLContext): SSLSocketFactory = Tls13SocketFactory(context.socketFactory)
+    /**
+     * Sockets of [context] that speak TLS 1.3 only and refuse session
+     * tickets through [refuseTickets] when they are created.
+     */
+    fun socketFactory(
+        context: SSLContext,
+        refuseTickets: SessionTicketRefuser = AndroidSessionTicketRefuser,
+    ): SSLSocketFactory = Tls13SocketFactory(context.socketFactory, refuseTickets)
 }
 
 /**

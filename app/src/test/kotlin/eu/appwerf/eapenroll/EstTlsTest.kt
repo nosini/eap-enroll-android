@@ -5,6 +5,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateException
 import java.security.cert.CertificateExpiredException
 import java.security.cert.CertificateNotYetValidException
+import java.util.Collections
 import java.util.Date
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -129,6 +130,23 @@ class EstTlsConnectionTest {
         }
         server("TLSv1.2").use { server ->
             assertThrows(SSLException::class.java) { connect(server).close() }
+        }
+    }
+
+    @Test
+    fun refusesSessionTicketsOnCreatedSockets() {
+        val refused = Collections.synchronizedList(ArrayList<SSLSocket>())
+        server("TLSv1.3").use { server ->
+            val sockets = EstTls.socketFactory(
+                EstTls.context(Hex.encode(sha256(ca.cert.encoded)), null),
+                SessionTicketRefuser { refused += it },
+            )
+            val socket = sockets.createSocket("localhost", server.localPort) as SSLSocket
+            socket.use {
+                it.startHandshake()
+                assertEquals("TLSv1.3", it.session.protocol)
+            }
+            assertEquals(listOf(socket), refused.toList())
         }
     }
 

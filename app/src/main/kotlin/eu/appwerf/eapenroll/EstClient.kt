@@ -37,6 +37,29 @@ fun interface TlsExporter {
     fun export(socket: SSLSocket): ByteArray
 }
 
+/** Refuses TLS session tickets on a freshly created socket, before its handshake. */
+fun interface SessionTicketRefuser {
+    fun refuse(socket: SSLSocket)
+}
+
+/**
+ * Refuses session tickets with Android's `SSLSockets`: a ticket is what
+ * lets a later connection resume this one's session, and no session of a
+ * device credential may be resumed once the credential has been replaced.
+ * The JVM tests run against a stub android.jar whose methods throw
+ * "not mocked" exceptions; a JVM socket has no Android session
+ * tickets to refuse, so that one case counts as unsupported.
+ */
+val AndroidSessionTicketRefuser = SessionTicketRefuser { socket ->
+    val supported = try {
+        android.net.ssl.SSLSockets.isSupportedSocket(socket)
+    } catch (e: RuntimeException) {
+        // The mockable android.jar: its methods throw "… not mocked".
+        if (e.message?.contains("not mocked") == true) false else throw e
+    }
+    if (supported) android.net.ssl.SSLSockets.setUseSessionTickets(socket, false)
+}
+
 /** Exports the value with Android's `SSLSockets`, available from minSdk 31. */
 val AndroidTlsExporter = TlsExporter { socket ->
     if (!android.net.ssl.SSLSockets.isSupportedSocket(socket)) {
@@ -110,8 +133,9 @@ data class WifiProfile(
  *
  * - Each client has its own SSLContext, so its TLS sessions are never
  *   resumed by another client, and [close] makes it refuse further
- *   requests. Connections are TLS 1.3 only, where a session can only be
- *   resumed with a ticket from the server, and the server sends none.
+ *   requests. Connections are TLS 1.3 only, and the client refuses the
+ *   session tickets a server may send, so no session is resumed on a
+ *   later connection, not even by this client.
  * - Every request uses a new connection and asks for `Connection: close`,
  *   so no connection stays open after its answer.
  * - The credential is offered only on the requests that need it, never on
@@ -124,12 +148,13 @@ class EstClient(
     private val caFingerprint: String,
     private val credential: ClientCredential? = null,
     private val exporter: TlsExporter = AndroidTlsExporter,
+    private val sessionTickets: SessionTicketRefuser = AndroidSessionTicketRefuser,
 ) : Closeable {
     private val serverUrl = SetupUri.normalizeServerUrl(serverUrl)
     private val anonymous: SSLContext = EstTls.context(caFingerprint, null)
     private val authenticated: SSLContext? = credential?.let { EstTls.context(caFingerprint, it) }
-    private val anonymousSockets = EstTls.socketFactory(anonymous)
-    private val authenticatedSockets = authenticated?.let(EstTls::socketFactory)
+    private val anonymousSockets = EstTls.socketFactory(anonymous, sessionTickets)
+    private val authenticatedSockets = authenticated?.let { EstTls.socketFactory(it, sessionTickets) }
 
     @Volatile
     private var closed = false

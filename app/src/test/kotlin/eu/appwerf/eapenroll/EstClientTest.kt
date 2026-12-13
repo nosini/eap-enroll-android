@@ -270,6 +270,22 @@ class EstHttpTest {
     }
 
     @Test
+    fun clientRefusesSessionTickets() {
+        val refused = Collections.synchronizedList(ArrayList<SSLSocket>())
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write(answer(json))
+        }.use { server ->
+            val client = EstClient(
+                server.url, server.caFingerprint,
+                sessionTickets = SessionTicketRefuser { refused += it },
+            )
+            assertEquals(profile, client.wifiProfile())
+            assertEquals(1, refused.size)
+        }
+    }
+
+    @Test
     fun refusesSwitchingProtocols() {
         RawTlsServer { connection ->
             connection.readRequest()

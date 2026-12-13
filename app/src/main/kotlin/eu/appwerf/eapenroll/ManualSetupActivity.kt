@@ -55,6 +55,10 @@ class ManualSetupActivity : Activity() {
         // As on the main screen: no overlay window sits over the buttons
         // that generate the key or hand the network to Wi-Fi.
         window.setHideOverlayWindows(true)
+        // This screen can show entered network values and key and
+        // certificate summaries: keep them out of the Recents thumbnail.
+        // No FLAG_SECURE: screenshots stay available for phone tests.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
         prefs = getSharedPreferences(NetworkPrefs.PREFS, MODE_PRIVATE)
         vault = KeyVault(this)
         wifi = getSystemService(WifiManager::class.java)

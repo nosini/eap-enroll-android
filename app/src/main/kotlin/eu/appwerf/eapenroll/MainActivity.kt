@@ -97,6 +97,10 @@ class MainActivity : Activity() {
         // this window from overlays. The button also refuses touches while
         // obscured (activity_main.xml).
         window.setHideOverlayWindows(true)
+        // The setup field holds the full link, one-time code included: keep
+        // it (and the server values with it) out of the Recents thumbnail.
+        // No FLAG_SECURE: screenshots stay available for phone tests.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
         prefs = getSharedPreferences(NetworkPrefs.PREFS, MODE_PRIVATE)
         wifi = getSystemService(WifiManager::class.java)
         enroller = Enrollment.enroller(this)

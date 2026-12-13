@@ -17,10 +17,14 @@ object AppLog {
 
     /** [toLogcat] is false for messages that were already logged elsewhere. */
     fun add(message: String, toLogcat: Boolean = true) {
-        if (toLogcat) Log.i(TAG, message)
+        // Messages can carry text from the server; keep its bidi and
+        // control characters out of the log, but keep the app's own line
+        // breaks and tabs.
+        val clean = Untrusted.logText(message)
+        if (toLogcat) Log.i(TAG, clean)
         val time = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date())
         val copy = synchronized(this) {
-            lines.addLast("$time $message")
+            lines.addLast("$time $clean")
             while (lines.size > MAX_LINES) lines.removeFirst()
             listeners.toList()
         }

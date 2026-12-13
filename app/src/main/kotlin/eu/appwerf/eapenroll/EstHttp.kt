@@ -235,8 +235,8 @@ internal class EstHttp(
         // handshake on the same socket, which wraps it directly.
         val input = DeadlineInputStream(socket.inputStream, socket, deadline)
         val status = readLine(input, MAX_LINE)
-        val code = parseStatus(status) ?: throw IOException("Bad answer from the HTTP proxy: $status")
-        if (code !in 200..299) throw IOException("The HTTP proxy refused the connection: $status")
+        val code = parseStatus(status) ?: throw IOException("Bad answer from the HTTP proxy: ${Untrusted.text(status)}")
+        if (code !in 200..299) throw IOException("The HTTP proxy refused the connection: ${Untrusted.text(status)}")
         var headerBytes = 0
         while (true) {
             val line = readLine(input, MAX_LINE)
@@ -253,7 +253,7 @@ internal class EstHttp(
         var interim = 0
         while (true) {
             val statusLine = readLine(input, MAX_LINE)
-            status = parseStatus(statusLine) ?: throw IOException("Bad HTTP status line: $statusLine")
+            status = parseStatus(statusLine) ?: throw IOException("Bad HTTP status line: ${Untrusted.text(statusLine)}")
             reason = statusLine.substringAfter(' ', "").substringAfter(' ', "")
             responseHeaders = readHeaders(input)
             // 1xx are interim, except 101: the real answer follows.
@@ -294,7 +294,7 @@ internal class EstHttp(
             if (total > MAX_HEADER_SECTION) throw IOException("The HTTP response headers are too large")
             if (line.isEmpty()) return headers
             val colon = line.indexOf(':')
-            if (colon <= 0) throw IOException("Bad HTTP header line: $line")
+            if (colon <= 0) throw IOException("Bad HTTP header line: ${Untrusted.text(line)}")
             val name = line.substring(0, colon).trim().lowercase()
             val value = line.substring(colon + 1).trim()
             // Header names are case-insensitive. Content-Length must agree
@@ -303,7 +303,7 @@ internal class EstHttp(
             when (name) {
                 "content-length" -> {
                     val length = value.toLongOrNull()
-                        ?: throw IOException("Bad Content-Length: $value")
+                        ?: throw IOException("Bad Content-Length: ${Untrusted.text(value)}")
                     if (length < 0) throw IOException("Negative Content-Length")
                     val previous = headers[name]
                     if (previous != null && previous != length.toString()) {

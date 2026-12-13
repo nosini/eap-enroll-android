@@ -175,6 +175,23 @@ class EstHttpTest {
     }
 
     @Test
+    fun errorMessagesSanitizeTheServerText() {
+        RawTlsServer { connection ->
+            connection.readRequest()
+            connection.write("GAR\u0001BAGE\u0085 ${"x".repeat(300)}\r\n\r\n")
+        }.use { server ->
+            val e = assertThrows(IOException::class.java) {
+                EstClient(server.url, server.caFingerprint).wifiProfile()
+            }
+            val prefix = "Bad HTTP status line: "
+            assertTrue(e.message!!, e.message!!.startsWith(prefix))
+            assertTrue(e.message!!, e.message!!.contains("GAR\uFFFDBAGE\uFFFD"))
+            assertTrue(e.message!!, (e.message!!.length - prefix.length) <= 200)
+            assertTrue(e.message!!, e.message!!.none { it.code < 0x20 || it.code == 0x7F || it.code in 0x80..0x9F })
+        }
+    }
+
+    @Test
     fun refusesSwitchingProtocols() {
         RawTlsServer { connection ->
             connection.readRequest()

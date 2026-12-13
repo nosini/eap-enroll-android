@@ -277,12 +277,14 @@ class EstClient(
         if (response.status !in 200..299) {
             // Only the first line is used; a large error page mustn't hide
             // the status and the headers.
-            val text = response.body.toString(Charsets.UTF_8).lineSequence().firstOrNull()?.take(200).orEmpty()
+            val text = Untrusted.text(response.body.toString(Charsets.UTF_8).lineSequence().firstOrNull().orEmpty())
             // A zero or negative wait is no instruction; the app then
             // uses its own default.
             val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
             val reason = response.header("Enroll-Error")?.trim()?.takeIf { reasonPattern.matches(it) }
-            throw EstException(response.status, text.ifEmpty { response.reason.ifEmpty { "error" } }, retryAfter, reason)
+                ?.let { Untrusted.text(it) }
+            val fallback = Untrusted.text(response.reason).ifEmpty { "error" }
+            throw EstException(response.status, text.ifEmpty { fallback }, retryAfter, reason)
         }
         val responseBody = if (response.status == HttpURLConnection.HTTP_NO_CONTENT) ByteArray(0) else response.body
         return Response(response.status, response.contentType, responseBody)

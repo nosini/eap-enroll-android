@@ -81,6 +81,9 @@ class MainActivity : Activity() {
     private var setupWpa3Shown = false
     private var approval: Int? = null
 
+    /** A replace-confirmation dialog is showing; further taps on "Set up" wait. */
+    private var replaceDialogShowing = false
+
     private val screen = MainScreen
     private val onWorkFinished: () -> Unit = { refresh() }
 
@@ -596,6 +599,8 @@ class MainActivity : Activity() {
     }
 
     private fun confirmReplace(current: EnrollmentState, link: SetupUri) {
+        if (replaceDialogShowing) return
+        replaceDialogShowing = true
         val differences = setupLinkDifferences(
             current.serverUrl, current.caFingerprint, link.serverUrl, link.caFingerprint,
         )
@@ -609,10 +614,14 @@ class MainActivity : Activity() {
             .setMessage(lines.joinToString("\n\n"))
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.replace) { _, _ -> continueSetup(link) }
+            .setOnDismissListener { replaceDialogShowing = false }
             .showProtected()
     }
 
     private fun continueSetup(link: SetupUri) {
+        // Two quick taps can reach here while the first tap's dialog (or the
+        // permission request it leads to) is still in flight.
+        if (screen.busy || screen.pendingSetup != null) return
         // Asked for before the first request: the app can't tell whether the
         // server is on the local network, and a blocked connection only times
         // out. Setup goes ahead whatever the answer.

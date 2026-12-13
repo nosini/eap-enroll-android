@@ -201,6 +201,7 @@
                     style="@style/Button.Filled"
                     android:layout_width="match_parent"
                     android:layout_marginTop="20dp"
+                    android:filterTouchesWhenObscured="true"
                     android:text="@string/set_up" />
 
                 <Button

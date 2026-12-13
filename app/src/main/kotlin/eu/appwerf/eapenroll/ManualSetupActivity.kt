@@ -52,6 +52,9 @@ class ManualSetupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // As on the main screen: no overlay window sits over the buttons
+        // that generate the key or hand the network to Wi-Fi.
+        window.setHideOverlayWindows(true)
         prefs = getSharedPreferences(NetworkPrefs.PREFS, MODE_PRIVATE)
         vault = KeyVault(this)
         wifi = getSystemService(WifiManager::class.java)

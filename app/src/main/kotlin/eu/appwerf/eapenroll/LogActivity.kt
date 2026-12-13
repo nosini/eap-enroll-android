@@ -16,6 +16,8 @@ class LogActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // As on the other screens: no overlay window sits over the copy button.
+        window.setHideOverlayWindows(true)
         setContentView(R.layout.activity_log)
         Ui.edgeToEdge(this, findViewById(R.id.root))
         Ui.backBar(this, R.string.log_title)

@@ -92,6 +92,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // An overlay window from another app must not sit over "Set up" and
+        // take the tap meant for it (the link in the field is one-time): hide
+        // this window from overlays. The button also refuses touches while
+        // obscured (activity_main.xml).
+        window.setHideOverlayWindows(true)
         prefs = getSharedPreferences(NetworkPrefs.PREFS, MODE_PRIVATE)
         wifi = getSystemService(WifiManager::class.java)
         enroller = Enrollment.enroller(this)

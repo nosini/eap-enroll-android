@@ -14,6 +14,10 @@
     <!-- Persisted renewal jobs. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lets the app hide its windows from other apps' overlay windows, so an
+         overlay cannot cover the buttons that start setup or change Wi-Fi.
+         A normal permission; setHideOverlayWindows needs API 31, the minSdk. -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
     <!-- Optional: Wi-Fi only tells the app that its suggestion connected
          (which confirms a renewed certificate) if it may read scan results. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />

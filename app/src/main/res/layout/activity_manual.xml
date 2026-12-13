@@ -180,6 +180,7 @@
                     android:id="@+id/generate"
                     style="@style/Button.Tonal"
                     android:layout_marginTop="8dp"
+                    android:filterTouchesWhenObscured="true"
                     android:text="@string/generate" />
 
                 <TextView
@@ -288,12 +289,14 @@
                     <Button
                         android:id="@+id/add_suggestion"
                         style="@style/Button.Filled"
+                        android:filterTouchesWhenObscured="true"
                         android:text="@string/add_suggestion" />
 
                     <Button
                         android:id="@+id/save_settings_network"
                         style="@style/Button.Outlined"
                         android:layout_marginStart="8dp"
+                        android:filterTouchesWhenObscured="true"
                         android:text="@string/save_through_settings" />
                 </LinearLayout>
 

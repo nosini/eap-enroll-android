@@ -13,6 +13,8 @@ import java.net.Socket
 import java.net.URI
 import java.security.KeyStore
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
@@ -236,6 +238,34 @@ class EstHttpTest {
             assertTrue(e.message!!, e.message!!.contains("GAR\uFFFDBAGE\uFFFD"))
             assertTrue(e.message!!, (e.message!!.length - prefix.length) <= 200)
             assertTrue(e.message!!, e.message!!.none { it.code < 0x20 || it.code == 0x7F || it.code in 0x80..0x9F })
+        }
+    }
+
+    @Test
+    fun refusesARequestWhoseClientCertificateWasNotTaken() {
+        // RawTlsServer never asks for a client certificate, so an
+        // authenticated request must fail after the handshake and write
+        // nothing at all.
+        val written = Collections.synchronizedList(ArrayList<Int>())
+        val read = CountDownLatch(1)
+        RawTlsServer { connection ->
+            try {
+                connection.input.read().let { if (it >= 0) written += it }
+            } catch (_: IOException) {
+            } finally {
+                read.countDown()
+            }
+        }.use { server ->
+            val keys = TestPki.keyPair()
+            val credential = TestPki.leaf(TestPki.root("Device CA"), "alice", keys)
+            val client = EstClient(
+                server.url, server.caFingerprint,
+                ClientCredential(keys.private, listOf(credential)),
+            )
+            val e = assertThrows(IOException::class.java) { client.wifiProfile() }
+            assertTrue(e.message!!, e.message!!.contains("didn't ask for the client certificate"))
+            assertTrue("server finished reading", read.await(5, TimeUnit.SECONDS))
+            assertTrue("client wrote ${written.size} bytes", written.isEmpty())
         }
     }
 

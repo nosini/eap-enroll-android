@@ -267,7 +267,9 @@ restarts, needs a network) does whatever is due:
     credential; a second `credential_superseded` is retried later.
 - The device credential is offered only on the requests that need it
   (`wifi/*`, `device/simplereenroll`), never on `cacerts` or
-  `device/simpleenroll`.
+  `device/simpleenroll`. Such a request checks after the handshake that
+  the server took the client certificate; if it presented none, the
+  request fails before anything is sent.
 - The app checks the device credential's expiry itself before using it.
   The server refuses an expired one in the TLS handshake, which would
   otherwise look like a network error and be retried forever; an expired

@@ -252,7 +252,15 @@ class EstClient(
         val response = EstHttp(serverUrl, sockets).request(
             method, path, contentType, body, bearer, headers,
         ) { socket ->
-            // The exporter only exists now, after the handshake.
+            // The exporter only exists now, after the handshake. A request
+            // meant to use the credential must have presented its
+            // certificate: without local certificates the server never
+            // asked for one, so fail here, before any signed or
+            // authenticated header is built — also when there is nothing
+            // to sign.
+            if (withCredential && credential != null && socket.session.localCertificates.isNullOrEmpty()) {
+                throw IOException("The server didn't ask for the client certificate")
+            }
             if (signer == null && newMlDsa == null) return@request emptyMap()
             val message = RequestSignature.message(
                 exporter.export(socket),

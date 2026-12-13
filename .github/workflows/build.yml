@@ -80,6 +80,9 @@ jobs:
   build:
     needs: check
     runs-on: ubuntu-26.04
+    # The signing secrets live in the "release" environment, which only
+    # v* tags may use (Settings -> Environments).
+    environment: release
     permissions:
       contents: read
     outputs:
@@ -98,11 +101,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::repository secret SIGNING_KEYSTORE_BASE64 is not set"
+            echo "::error::secret SIGNING_KEYSTORE_BASE64 is not set in the release environment"
             exit 1
           fi
           if [ -z "$STORE_PASSWORD" ]; then
-            echo "::error::repository secret SIGNING_STORE_PASSWORD is not set"
+            echo "::error::secret SIGNING_STORE_PASSWORD is not set in the release environment"
             exit 1
           fi
 

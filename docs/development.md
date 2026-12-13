@@ -67,7 +67,9 @@ deleted, and GitHub adds an attestation of the release. Uploading to a
 draft still works, which the publish step relies on. README.md shows the
 `gh` commands that check both attestations.
 
-Signing needs two repository secrets:
+Signing needs two secrets in the repository's `release` environment
+(**Settings → Environments**), whose deployment rule allows only `v*`
+tags, so only the build job of a tag run can read them:
 
 - `SIGNING_KEYSTORE_BASE64`: the keystore, base64-encoded
   (`base64 -w0 release.jks`)

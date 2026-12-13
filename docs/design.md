@@ -96,7 +96,8 @@ In manual setup, the key must survive while the user has the CSR signed:
 
 1. Generate an EC key pair in software (P-384 or P-521).
 2. Encrypt the PKCS#8 private key with AES-GCM under a non-exportable
-   Android Keystore key and store only the ciphertext.
+   Android Keystore key (new wrapping keys require an unlocked device;
+   manual setup is interactive only) and store only the ciphertext.
 3. Build a PKCS#10 CSR with CN = the EAP identity and export it.
 4. Import the signed certificate (PEM, leaf first, optionally followed by
    the issuing CA) and verify that its public key matches the stored key.

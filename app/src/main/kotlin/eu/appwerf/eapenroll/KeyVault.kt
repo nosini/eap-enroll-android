@@ -148,6 +148,11 @@ class KeyVault(context: Context) {
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setIsStrongBoxBacked(strongBox)
+            // KeyVault is used only interactively by manual setup (no
+            // background code uses it), so a new wrapping key may require an
+            // unlocked device. Existing wrap keys keep their spec until the
+            // stored key is regenerated.
+            .setUnlockedDeviceRequired(true)
             .build()
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(spec)

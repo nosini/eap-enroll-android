@@ -32,7 +32,10 @@
         </intent>
     </queries>
 
+    <!-- Empty task affinity: defence in depth against task hijacking (another
+         app planting a lookalike activity in this app's task). -->
     <application
+        android:taskAffinity=""
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

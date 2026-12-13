@@ -176,6 +176,16 @@
                         android:text="@string/curve_p521" />
                 </RadioGroup>
 
+                <TextView
+                    android:id="@+id/curve_p521_note"
+                    style="@style/Text.Body"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/curve_p521_note"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
                 <Button
                     android:id="@+id/generate"
                     style="@style/Button.Tonal"

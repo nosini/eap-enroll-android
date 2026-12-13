@@ -52,7 +52,7 @@ Tested with FreeRADIUS and client certificates from an OpenBao PKI:
 | Trust anchor | one private root CA for both server and client certificates |
 | Client issuing CA | an EAP intermediate under that root |
 | TLS versions | 1.2 and 1.3; 1.3 only with a P-521 client key |
-| Client key type | EC P-521 or P-384, as the enrollment server accepts (manual setup offers P-521 or P-384) |
+| Client key type | EC P-521 or P-384, as the enrollment server accepts (manual setup offers P-521 only where Wi-Fi can be held to TLS 1.3, otherwise P-384) |
 | Client certificate | CN = FreeRADIUS username, no SANs (SANs in the CSR are ignored) |
 | Revocation | OpenBao CRL, fetched by FreeRADIUS periodically |
 
@@ -94,7 +94,8 @@ and back when they are not.
 
 In manual setup, the key must survive while the user has the CSR signed:
 
-1. Generate an EC key pair in software (P-384 or P-521).
+1. Generate an EC key pair in software (P-384, or P-521 where Wi-Fi can be
+   held to TLS 1.3).
 2. Encrypt the PKCS#8 private key with AES-GCM under a non-exportable
    Android Keystore key (new wrapping keys require an unlocked device;
    manual setup is interactive only) and store only the ciphertext.

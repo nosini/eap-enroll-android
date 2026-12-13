@@ -147,7 +147,9 @@ or in the menu) and follow its steps:
    identity and the RADIUS server's domain, choose the security type, and
    tap **Import CA certificate**: the CA that signed the RADIUS server's
    certificate.
-2. **Generate key and CSR**, then share, save or copy the CSR and have it
+2. Choose the key curve (P-384, or P-521 where the phone's Wi-Fi can be
+   held to EAP-TLS 1.3; P-521 is disabled and P-384 used otherwise), then
+   **Generate key and CSR**, then share, save or copy the CSR and have it
    signed by the network's CA.
 3. **Import file** or **Paste** the signed certificate.
 4. **Add network**, or **Save through Settings** to add it as a normal

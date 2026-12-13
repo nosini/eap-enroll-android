@@ -143,6 +143,7 @@
     <string name="manual_key">Key and certificate request</string>
     <string name="curve_p384">P-384</string>
     <string name="curve_p521">P-521</string>
+    <string name="curve_p521_note">P-521 needs EAP-TLS 1.3, which this phone\'s Wi-Fi can\'t be held to, so P-384 is used.</string>
     <string name="generate">Generate key and CSR</string>
     <string name="share">Share</string>
     <string name="save">Save</string>

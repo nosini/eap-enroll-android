@@ -15,6 +15,15 @@ class ManualCurveTest {
     }
 
     @Test
+    fun savedP521FallsBackToP384WithoutTls13() {
+        // P-521 needs EAP-TLS 1.3 Wi-Fi can be held to; without it, P-384.
+        assertEquals("secp521r1", manualCurveOrDefault("secp521r1", p521Usable = true))
+        assertEquals("secp384r1", manualCurveOrDefault("secp521r1", p521Usable = false))
+        assertEquals("secp384r1", manualCurveOrDefault("secp384r1", p521Usable = false))
+        assertEquals("secp384r1", manualCurveOrDefault("secp384r1", p521Usable = true))
+    }
+
+    @Test
     fun savedP256FallsBackToP384() {
         // An older app version saved P-256; manual setup no longer offers it.
         assertEquals("secp384r1", manualCurveOrDefault("secp256r1"))

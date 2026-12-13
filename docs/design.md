@@ -196,8 +196,11 @@ CA.
   trusted and the configured server domain must match. The app won't save
   a network without both. No trust on first use, no "don't validate".
 - Connections to the enrollment server use TLS 1.3 only, with a pinned CA
-  fingerprint and hostname verification inside the handshake, and the
-  client refuses TLS session tickets.
+  fingerprint and hostname verification inside the handshake. The client
+  refuses TLS session tickets, which stops TLS 1.2 ticket resumption (a
+  TLS 1.3 PSK may still be resumed from the same client's cache); each
+  credential gets its own client and SSLContext, closed on renewal, which
+  is what isolates credentials from each other.
 - The app holds no CA/OpenBao credentials and no long-lived secrets other
   than its hardware-backed device and ML-DSA keys.
 - The enrollment server and Wi-Fi are separate trust domains: RADIUS never

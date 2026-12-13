@@ -149,9 +149,12 @@ eapenroll://setup?ca=<SHA-256 hex>&code=<one-time code>&url=https://enroll.examp
 - The app trusts only the CA with that fingerprint for the server, taken
   from the server's own chain; no trust on first use. The code is never
   logged.
-- Connections to the server are TLS 1.3 only, and the client refuses
-  the session tickets a server may send, so no session is resumed on a
-  later connection. The pinned CA must be
+- Connections to the server are TLS 1.3 only. The client refuses the
+  session tickets a server may send, which stops TLS 1.2 ticket
+  resumption; a TLS 1.3 PSK may still be resumed from the same client's
+  session cache. What isolates one credential's sessions from another's
+  is that each credential gets its own client (and SSLContext), closed
+  when the credential is replaced. The pinned CA must be
   within its validity period, and the server's own certificate must not
   be a CA certificate. The server's certificate must name the host from
   the link (subject alternative names only, a wildcard for one label at

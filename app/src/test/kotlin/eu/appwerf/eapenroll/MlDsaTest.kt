@@ -29,6 +29,7 @@ class MlDsaTest {
         keys, wifi, store, log = { println("ml-dsa test: $it") }, clock = { now },
         mlDsaKeys = mlDsa, osBuild = { build },
         exporter = TlsExporter { exporterValue.copyOf() },
+        sessionTickets = NoSessionTicketRefuser,
     )
     private val wifiCa = TestPki.root("Wi-Fi CA")
     private val profile = WifiProfile("Example Net", "radius.example.org", listOf(TestPki.root("RADIUS CA").cert))

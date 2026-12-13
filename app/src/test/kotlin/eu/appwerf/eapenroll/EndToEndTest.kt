@@ -33,7 +33,9 @@ class EndToEndTest {
     private val store = MemoryStore()
     private val wifi = RecordingWifi()
     private var now = System.currentTimeMillis()
-    private val enroller = Enroller(keys, wifi, store, log = { println(it) }, clock = { now })
+    private val enroller = Enroller(
+        keys, wifi, store, log = { println(it) }, clock = { now }, sessionTickets = NoSessionTicketRefuser,
+    )
 
     @Before
     fun needsHarness() {
@@ -164,7 +166,9 @@ class EndToEndTest {
         // older (401 credential_superseded), so the copy comes a second later.
         Thread.sleep(1_100)
         val e = assertThrows(EstException::class.java) {
-            EstClient(link.serverUrl, link.caFingerprint, oldCredential).wifiProfile()
+            EstClient(
+                link.serverUrl, link.caFingerprint, oldCredential, sessionTickets = NoSessionTicketRefuser,
+            ).wifiProfile()
         }
         assertEquals(403, e.status)
         assertEquals("credential_reuse", e.reason)
@@ -204,7 +208,9 @@ class EndToEndTest {
     fun codeIsSingleUse() {
         val link = code()
         assertEquals(Enroller.Outcome.OK, enroller.setup(link))
-        val other = Enroller(MemoryKeys(), RecordingWifi(), MemoryStore())
+        val other = Enroller(
+            MemoryKeys(), RecordingWifi(), MemoryStore(), sessionTickets = NoSessionTicketRefuser,
+        )
         val e = assertThrows(EstException::class.java) { other.setup(link) }
         assertEquals(401, e.status)
     }

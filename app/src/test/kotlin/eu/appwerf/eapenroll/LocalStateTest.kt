@@ -25,7 +25,10 @@ class LocalStateTest {
     @After
     fun stop() = server.close()
 
-    private fun enroller(store: StateStore = this.store) = Enroller(keys, RecordingWifi(), store, log = { println(it) }, clock = { now })
+    private fun enroller(store: StateStore = this.store) = Enroller(
+        keys, RecordingWifi(), store, log = { println(it) }, clock = { now },
+        sessionTickets = NoSessionTicketRefuser,
+    )
 
     /** The server issues device credentials and is unavailable otherwise. */
     private fun issuingDeviceCredentials() {
@@ -73,7 +76,7 @@ class LocalStateTest {
             }
         }
         val wifi = RecordingWifi()
-        val enroller = Enroller(keys, wifi, store, clock = { now })
+        val enroller = Enroller(keys, wifi, store, clock = { now }, sessionTickets = NoSessionTicketRefuser)
         assertEquals(Enroller.Outcome.OK, enroller.setup(link, wpa3 = true))
         assertTrue(store.load()!!.wpa3)
         assertEquals(Enroller.Outcome.OK, enroller.maintain(renewWifi = true, byUser = true))
@@ -110,7 +113,10 @@ class LocalStateTest {
         store.save(old.copy(deviceChain = listOf(expired, deviceCa.cert), problem = Problem.NEEDS_SETUP, lastError = "expired"))
         issuingEverything()
         val wifi = RecordingWifi()
-        assertEquals(Enroller.Outcome.OK, Enroller(keys, wifi, store, clock = { now }).setup(link))
+        assertEquals(
+            Enroller.Outcome.OK,
+            Enroller(keys, wifi, store, clock = { now }, sessionTickets = NoSessionTicketRefuser).setup(link),
+        )
 
         assertEquals(listOf("device/simpleenroll", "wifi/profile", "wifi/simpleenroll"), server.requests.map { it.path })
         // No credential with the code (the server would refuse the expired
@@ -308,6 +314,7 @@ class ConnectionObservationTest {
     private val enroller = Enroller(
         keys, RecordingWifi(), store, log = { println(it) },
         clock = { wall }, elapsedClock = { elapsed }, bootCount = { boot },
+        sessionTickets = NoSessionTicketRefuser,
     )
 
     private fun awaitingConfirmation(installedAt: Long, installedElapsed: Long, installedBoot: Int = boot) {

@@ -200,7 +200,7 @@ object EstTls {
      */
     fun socketFactory(
         context: SSLContext,
-        refuseTickets: SessionTicketRefuser = AndroidSessionTicketRefuser,
+        refuseTickets: SessionTicketRefuser,
     ): SSLSocketFactory = Tls13SocketFactory(context.socketFactory, refuseTickets)
 }
 

@@ -43,21 +43,18 @@ fun interface SessionTicketRefuser {
 }
 
 /**
- * Refuses session tickets with Android's `SSLSockets`: a ticket is what
- * lets a later connection resume this one's session, and no session of a
- * device credential may be resumed once the credential has been replaced.
- * The JVM tests run against a stub android.jar whose methods throw
- * "not mocked" exceptions; a JVM socket has no Android session
- * tickets to refuse, so that one case counts as unsupported.
+ * Refuses session tickets with Android's `SSLSockets`: on
+ * Conscrypt/BoringSSL `setUseSessionTickets(false)` sets
+ * `SSL_OP_NO_TICKET`, which stops TLS 1.2 tickets. TLS 1.3 PSK resumption
+ * from the same client's SSLContext session cache may still happen; what
+ * isolates credentials is one EstClient (and SSLContext) per credential,
+ * closed on renewal. The JVM tests pass a no-op refuser instead
+ * (TestFakes), so this is never reached there.
  */
 val AndroidSessionTicketRefuser = SessionTicketRefuser { socket ->
-    val supported = try {
-        android.net.ssl.SSLSockets.isSupportedSocket(socket)
-    } catch (e: RuntimeException) {
-        // The mockable android.jar: its methods throw "… not mocked".
-        if (e.message?.contains("not mocked") == true) false else throw e
+    if (android.net.ssl.SSLSockets.isSupportedSocket(socket)) {
+        android.net.ssl.SSLSockets.setUseSessionTickets(socket, false)
     }
-    if (supported) android.net.ssl.SSLSockets.setUseSessionTickets(socket, false)
 }
 
 /** Exports the value with Android's `SSLSockets`, available from minSdk 31. */
@@ -133,9 +130,12 @@ data class WifiProfile(
  *
  * - Each client has its own SSLContext, so its TLS sessions are never
  *   resumed by another client, and [close] makes it refuse further
- *   requests. Connections are TLS 1.3 only, and the client refuses the
- *   session tickets a server may send, so no session is resumed on a
- *   later connection, not even by this client.
+ *   requests. Connections are TLS 1.3 only. The client also refuses the
+ *   session tickets a server may send (`setUseSessionTickets(false)`),
+ *   which stops TLS 1.2 tickets; TLS 1.3 PSK resumption from this client's
+ *   own session cache may still happen within the client. Isolation
+ *   between credentials comes from the per-client SSLContext: one client
+ *   per credential, closed when the credential has been replaced.
  * - Every request uses a new connection and asks for `Connection: close`,
  *   so no connection stays open after its answer.
  * - The credential is offered only on the requests that need it, never on

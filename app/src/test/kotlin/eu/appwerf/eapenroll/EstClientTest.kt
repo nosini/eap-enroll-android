@@ -36,7 +36,10 @@ class EstClientTest {
     @After
     fun stop() = server.close()
 
-    private fun client() = EstClient(server.url, server.caFingerprint, ClientCredential(keys.keyPair(alias).private, listOf(credential)))
+    private fun client() = EstClient(
+        server.url, server.caFingerprint, ClientCredential(keys.keyPair(alias).private, listOf(credential)),
+        sessionTickets = NoSessionTicketRefuser,
+    )
 
     private fun enrollDevice(client: EstClient) =
         client.enrollDevice(code, Csr.create(keys.keyPair(alias), "eap-enroll"), keys.attestation(alias))
@@ -118,7 +121,7 @@ class EstHttpTest {
                 ),
             )
         }.use { server ->
-            assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+            assertEquals(profile, EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile())
             assertTrue(server.requests.single().startsWith("GET /.well-known/est/wifi/profile HTTP/1.1\r\n"))
         }
     }
@@ -134,7 +137,7 @@ class EstHttpTest {
                 connection.readRequest()
                 connection.write(answer(json, headers))
             }.use { server ->
-                assertEquals(headers, profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+                assertEquals(headers, profile, EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile())
             }
         }
     }
@@ -153,7 +156,7 @@ class EstHttpTest {
                 connection.write(answer(json, headers))
             }.use { server ->
                 val e = assertThrows(headers, IOException::class.java) {
-                    EstClient(server.url, server.caFingerprint).wifiProfile()
+                    EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
                 }
                 assertTrue(headers, e.message!!.contains("Content-Length"))
             }
@@ -168,7 +171,7 @@ class EstHttpTest {
                 connection.write(answer(json, "Transfer-Encoding: $encoding\r\n"))
             }.use { server ->
                 val e = assertThrows(encoding, IOException::class.java) {
-                    EstClient(server.url, server.caFingerprint).wifiProfile()
+                    EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
                 }
                 assertTrue(encoding, e.message!!.contains("Transfer-Encoding"))
             }
@@ -179,7 +182,7 @@ class EstHttpTest {
             connection.write(answer(json, "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n"))
         }.use { server ->
             assertThrows(IOException::class.java) {
-                EstClient(server.url, server.caFingerprint).wifiProfile()
+                EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
             }
         }
     }
@@ -198,7 +201,7 @@ class EstHttpTest {
                 ),
             )
         }.use { server ->
-            assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+            assertEquals(profile, EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile())
         }
     }
 
@@ -217,7 +220,7 @@ class EstHttpTest {
                 )
             }.use { server ->
                 val e = assertThrows(size, IOException::class.java) {
-                    EstClient(server.url, server.caFingerprint).wifiProfile()
+                    EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
                 }
                 assertTrue(size, e.message!!.contains("Bad chunk size"))
             }
@@ -231,7 +234,7 @@ class EstHttpTest {
             connection.write("GAR\u0001BAGE\u0085 ${"x".repeat(300)}\r\n\r\n")
         }.use { server ->
             val e = assertThrows(IOException::class.java) {
-                EstClient(server.url, server.caFingerprint).wifiProfile()
+                EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
             }
             val prefix = "Bad HTTP status line: "
             assertTrue(e.message!!, e.message!!.startsWith(prefix))
@@ -261,6 +264,7 @@ class EstHttpTest {
             val client = EstClient(
                 server.url, server.caFingerprint,
                 ClientCredential(keys.private, listOf(credential)),
+                sessionTickets = NoSessionTicketRefuser,
             )
             val e = assertThrows(IOException::class.java) { client.wifiProfile() }
             assertTrue(e.message!!, e.message!!.contains("didn't ask for the client certificate"))
@@ -292,7 +296,7 @@ class EstHttpTest {
             connection.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n")
         }.use { server ->
             val e = assertThrows(IOException::class.java) {
-                EstClient(server.url, server.caFingerprint).wifiProfile()
+                EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
             }
             assertTrue(e.message!!, e.message!!.contains("101"))
         }
@@ -305,7 +309,7 @@ class EstHttpTest {
             connection.write("HTTP/1.1 100 Continue\r\n\r\n".repeat(11) + answer(json))
         }.use { server ->
             val e = assertThrows(IOException::class.java) {
-                EstClient(server.url, server.caFingerprint).wifiProfile()
+                EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile()
             }
             assertTrue(e.message!!, e.message!!.contains("interim"))
         }
@@ -321,7 +325,7 @@ class EstHttpTest {
                 connection.write("HTTP/1.1 204 No Content\r\n\r\n")
             }
         }.use { server ->
-            val client = EstClient(server.url, server.caFingerprint)
+            val client = EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser)
             assertEquals(profile, client.wifiProfile())
             client.confirmWifi(java.math.BigInteger.ONE)
         }
@@ -336,7 +340,7 @@ class EstHttpTest {
             }
             connection.write("HTTP/1.1 200 OK\r\n$headers\r\n")
         }.use { server ->
-            assertThrows(IOException::class.java) { EstClient(server.url, server.caFingerprint).wifiProfile() }
+            assertThrows(IOException::class.java) { EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile() }
         }
     }
 
@@ -345,7 +349,7 @@ class EstHttpTest {
         RawTlsServer { connection -> runCatching { connection.readRequest() } }.use { server ->
             val context = EstTls.context(server.caFingerprint, null)
             assertThrows(IllegalArgumentException::class.java) {
-                EstHttp(server.url, EstTls.socketFactory(context)).request(
+                EstHttp(server.url, EstTls.socketFactory(context, NoSessionTicketRefuser)).request(
                     "GET", "wifi/profile", null, null, null,
                     headers = mapOf("X-Bad" to "value\r\nInjected: yes"),
                 )
@@ -359,7 +363,7 @@ class EstHttpTest {
             connection.readRequest()
             connection.write(answer(json))
         }.use { server ->
-            assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+            assertEquals(profile, EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile())
             val request = server.requests.single()
             assertTrue(request, request.contains("\r\nHost: localhost:${server.port}\r\n"))
         }
@@ -373,7 +377,7 @@ class EstHttpTest {
         }.use { server ->
             val context = EstTls.context(server.caFingerprint, null)
             // Nothing listens on the first address; the second one is the server.
-            val http = EstHttp(server.url, EstTls.socketFactory(context), resolve = { host ->
+            val http = EstHttp(server.url, EstTls.socketFactory(context, NoSessionTicketRefuser), resolve = { host ->
                 assertEquals("localhost", host)
                 arrayOf(InetAddress.getByName("127.0.0.2"), InetAddress.getLoopbackAddress())
             })
@@ -399,7 +403,7 @@ class EstHttpTest {
                 }
             }.apply { isDaemon = true }.start()
             val context = EstTls.context("ab".repeat(32), null)
-            val http = EstHttp("https://localhost:${server.localPort}", EstTls.socketFactory(context))
+            val http = EstHttp("https://localhost:${server.localPort}", EstTls.socketFactory(context, NoSessionTicketRefuser))
             assertThrows(IOException::class.java) {
                 http.request("GET", "wifi/profile", null, null, null)
             }
@@ -421,7 +425,7 @@ class EstHttpTest {
 
                         override fun connectFailed(uri: URI, address: java.net.SocketAddress, failure: IOException) {}
                     })
-                    assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+                    assertEquals(profile, EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile())
                 } finally {
                     ProxySelector.setDefault(original)
                 }
@@ -459,7 +463,7 @@ class EstHttpTest {
                     override fun connectFailed(uri: URI, address: java.net.SocketAddress, failure: IOException) {}
                 })
                 val context = EstTls.context("ab".repeat(32), null)
-                val http = EstHttp("https://localhost", EstTls.socketFactory(context), deadlineMs = 1_000)
+                val http = EstHttp("https://localhost", EstTls.socketFactory(context, NoSessionTicketRefuser), deadlineMs = 1_000)
                 val started = System.nanoTime()
                 val e = assertThrows(IOException::class.java) {
                     http.request("GET", "wifi/profile", null, null, null)
@@ -497,7 +501,7 @@ class EstHttpTest {
             val context = EstTls.context("ab".repeat(32), null)
             val http = EstHttp(
                 "https://localhost:${server.localPort}",
-                EstTls.socketFactory(context) { },
+                EstTls.socketFactory(context, NoSessionTicketRefuser),
                 deadlineMs = 1_000,
             )
             val started = System.nanoTime()
@@ -526,7 +530,7 @@ class EstHttpTest {
 
                         override fun connectFailed(uri: URI, address: java.net.SocketAddress, failure: IOException) {}
                     })
-                    assertEquals(profile, EstClient(server.url, server.caFingerprint).wifiProfile())
+                    assertEquals(profile, EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile())
                 } finally {
                     ProxySelector.setDefault(original)
                 }

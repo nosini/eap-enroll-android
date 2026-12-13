@@ -27,7 +27,9 @@ class RefusalTest {
     private val store = MemoryStore()
     private val wifi = RecordingWifi()
     private var now = System.currentTimeMillis()
-    private val enroller = Enroller(keys, wifi, store, log = { println(it) }, clock = { now })
+    private val enroller = Enroller(
+        keys, wifi, store, log = { println(it) }, clock = { now }, sessionTickets = NoSessionTicketRefuser,
+    )
     private lateinit var credential: java.security.cert.X509Certificate
     private val day = 86_400_000L
     private val wifiCa = TestPki.root("Wi-Fi CA")
@@ -738,7 +740,11 @@ class RefusalTest {
     @Test
     fun caCertificatesWithoutTheCredential() {
         answer(503)
-        val client = EstClient(server.url, server.caFingerprint, ClientCredential(keys.keyPair(store.load()!!.deviceAlias).private, listOf(credential)))
+        val client = EstClient(
+            server.url, server.caFingerprint,
+            ClientCredential(keys.keyPair(store.load()!!.deviceAlias).private, listOf(credential)),
+            sessionTickets = NoSessionTicketRefuser,
+        )
         runCatching { client.wifiCaCertificates() }
         runCatching { client.wifiProfile() }
         assertEquals(listOf("wifi/cacerts", "wifi/profile"), server.requests.map { it.path })
@@ -749,7 +755,7 @@ class RefusalTest {
     @Test
     fun closedClientSendsNothing() {
         answer(503)
-        val client = EstClient(server.url, server.caFingerprint)
+        val client = EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser)
         client.close()
         assertThrows(IllegalStateException::class.java) { client.wifiProfile() }
         assertTrue(server.requests.isEmpty())

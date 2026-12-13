@@ -34,6 +34,7 @@ class WifiKeyChainTest {
 
     private fun enroller() = Enroller(
         keys, wifi, store, log = { println(it) }, clock = { now }, wifiKeys = wifiKeys,
+        sessionTickets = NoSessionTicketRefuser,
     )
 
     /** The server issues a device credential, the profile and a Wi-Fi certificate. */

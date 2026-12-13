@@ -323,6 +323,7 @@ class Enroller(
     /** The OS build, to retry an early renewal to add an ML-DSA key only after an update. */
     private val osBuild: () -> String = { "" },
     private val exporter: TlsExporter = AndroidTlsExporter,
+    private val sessionTickets: SessionTicketRefuser = AndroidSessionTicketRefuser,
 ) {
     enum class Outcome {
         NOT_ENROLLED,
@@ -371,7 +372,9 @@ class Enroller(
             // Without the current credential, if there is one: the server
             // would refuse an expired one in the handshake.
             val newMlDsa = mlDsaAlias?.let(::newMlDsaKey)
-            val chain = EstClient(link.serverUrl, link.caFingerprint, exporter = exporter).use {
+            val chain = EstClient(
+                link.serverUrl, link.caFingerprint, exporter = exporter, sessionTickets = sessionTickets,
+            ).use {
                 it.enrollDevice(link.code, Csr.create(keyPair, "eap-enroll"), keys.attestation(alias), newMlDsa)
             }
             checkIssued(chain, keyPair.public)
@@ -835,6 +838,7 @@ class Enroller(
             state.caFingerprint,
             ClientCredential(keyPair.private, state.deviceChain, signer),
             exporter = exporter,
+            sessionTickets = sessionTickets,
         ).also { client = it; clientCredential = certificate; clientMlDsaAlias = state.mlDsaAlias }
     }
 

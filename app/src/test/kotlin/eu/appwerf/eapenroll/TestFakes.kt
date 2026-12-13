@@ -259,6 +259,13 @@ class RecordingWifi : WifiInstaller {
 fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
 
 /**
+ * A no-op session ticket refuser for the JVM tests: their sockets are not
+ * Android `SSLSockets` (and the stub android.jar would throw "not mocked"
+ * if asked), and they open no session a later credential could resume.
+ */
+val NoSessionTicketRefuser = SessionTicketRefuser { }
+
+/**
  * A local HTTPS server that answers every request with [answer], for
  * testing how the client handles the server's error answers. Its
  * certificate is for [hostName], issued by [ca]; [caFingerprint] goes where

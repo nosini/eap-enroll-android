@@ -137,7 +137,9 @@ class EstTlsConnectionTest {
     }
 
     private fun connect(server: SSLServerSocket): SSLSocket {
-        val sockets = EstTls.socketFactory(EstTls.context(Hex.encode(sha256(ca.cert.encoded)), null))
+        val sockets = EstTls.socketFactory(
+            EstTls.context(Hex.encode(sha256(ca.cert.encoded)), null), NoSessionTicketRefuser,
+        )
         return (sockets.createSocket("localhost", server.localPort) as SSLSocket).apply { startHandshake() }
     }
 
@@ -176,7 +178,11 @@ class EstTlsConnectionTest {
             FakeEstServer(hostName = name).use { server ->
                 val credential = TestPki.leaf(server.deviceCa, "alice", keys.keyPair(alias))
                 server.answer = { FakeEstServer.Answer(404) }
-                val client = EstClient(server.url, server.caFingerprint, ClientCredential(keys.keyPair(alias).private, listOf(credential)))
+                val client = EstClient(
+                    server.url, server.caFingerprint,
+                    ClientCredential(keys.keyPair(alias).private, listOf(credential)),
+                    sessionTickets = NoSessionTicketRefuser,
+                )
                 val result = runCatching { client.wifiProfile() }
                 assertEquals(name, works, result.isSuccess)
                 // A server whose certificate is for another name never sees the credential.
@@ -201,7 +207,11 @@ class EstTlsConnectionTest {
                 Triple("other CA", TestPki.leaf(TestPki.root("Fake Device CA"), "alice", keys.keyPair(alias)), false),
             )) {
                 server.requests.clear()
-                val client = EstClient(server.url, server.caFingerprint, ClientCredential(keys.keyPair(alias).private, listOf(credential)))
+                val client = EstClient(
+                    server.url, server.caFingerprint,
+                    ClientCredential(keys.keyPair(alias).private, listOf(credential)),
+                    sessionTickets = NoSessionTicketRefuser,
+                )
                 val result = runCatching { client.wifiProfile() }
                 assertEquals(label, works, result.isSuccess)
                 assertEquals(label, works, server.requests.isNotEmpty())

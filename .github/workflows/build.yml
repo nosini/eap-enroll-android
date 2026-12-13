@@ -166,10 +166,11 @@ jobs:
             exit 1
           fi
           # The APK signing certificate is the expected one; also require the
-          # signing schemes: v2 or v3 verified, and v1 (JAR signing) off, so
-          # nothing relies on the older, weaker scheme. --min-sdk-version is
-          # the app's minSdk (31 in app/build.gradle.kts).
-          output="$("$apksigner" verify --min-sdk-version 31 -v app/build/outputs/apk/release/app-release.apk)"
+          # signing schemes: v2 or v3 verified, so nothing relies on the
+          # older, weaker scheme. --min-sdk-version is the app's minSdk (31
+          # in app/build.gradle.kts).
+          apk=app/build/outputs/apk/release/app-release.apk
+          output="$("$apksigner" verify --min-sdk-version 31 -v "$apk")"
           echo "$output"
           if ! echo "$output" | grep -q '^Verified using v1 scheme (JAR signing): false$'; then
             echo "::error::APK must not verify with v1 (JAR signing)"
@@ -177,6 +178,13 @@ jobs:
           fi
           if ! echo "$output" | grep -Eq '^Verified using v[23] scheme \(APK Signature Scheme v[23]\): true$'; then
             echo "::error::APK must verify with v2 or v3"
+            exit 1
+          fi
+          # With --min-sdk-version 31 apksigner does not verify v1 at all, so
+          # the v1 line above does not prove there is no v1 signature: also
+          # require that the APK contains no JAR signature files.
+          if unzip -Z1 "$apk" | grep -E '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$'; then
+            echo "::error::APK contains a v1 (JAR) signature file"
             exit 1
           fi
 

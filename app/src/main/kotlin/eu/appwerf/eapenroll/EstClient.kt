@@ -250,8 +250,7 @@ class EstClient(
         if (response.status != HttpURLConnection.HTTP_OK) {
             throw IOException("Unexpected answer to wifi/profile: HTTP ${response.status}")
         }
-        val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()
-        if (type != "application/json") {
+        if (!isJson(response.contentType)) {
             throw IOException(
                 "Unexpected response type ${response.contentType?.let { Untrusted.text(it) }} for wifi/profile",
             )
@@ -310,7 +309,7 @@ class EstClient(
         val signedBy = if (withCredential) credential else null
         val listsServerKeys = signedBy != null && path == "wifi/profile"
         val response = EstHttp(serverUrl, sockets).connect { connection ->
-            val provenBy = if (serverKeys.isEmpty()) null else prove(connection, serverKeys)
+            val provenBy = if (serverKeys.isEmpty()) null else prove(connection, serverKeys, last = false)
             if (!connection.reusable) {
                 throw ServerProofException("The server closed the connection after proving itself")
             }
@@ -327,7 +326,7 @@ class EstClient(
             val checksKeys = listsServerKeys && provenBy == null
             connection.request(method, path, contentType, body, bearer, headers, last = !checksKeys).also {
                 if (listsServerKeys && it.status == HttpURLConnection.HTTP_OK) {
-                    updateServerKeys(connection, provenBy, it.body)
+                    updateServerKeys(connection, provenBy, it)
                 }
             }
         }
@@ -355,9 +354,9 @@ class EstClient(
      * from the connection and the certificate the server presented in it, so
      * neither a copied proof nor a forged certificate passes.
      */
-    private fun prove(connection: EstHttp.Connection, accepted: List<String>): String {
+    private fun prove(connection: EstHttp.Connection, accepted: List<String>, last: Boolean): String {
         val response = try {
-            connection.request("POST", PROOF, null, null, null, last = false)
+            connection.request("POST", PROOF, null, null, null, last = last)
         } catch (e: IOException) {
             throw ServerProofException("The server didn't answer the request to prove itself: ${e.message}", e)
         }
@@ -388,14 +387,21 @@ class EstClient(
     }
 
     /**
-     * Takes over the server's keys from the profile in [body]. [provenBy] is
+     * Takes over the server's keys from the profile in [answer]. [provenBy] is
      * the key that proved this connection. Without one (no key known yet),
      * the server has to prove the connection now with a key from the list.
-     * That way a wrong list can't lock the phone out. Never fails: the
-     * profile is usable either way.
+     * That way a wrong list can't lock the phone out. Never fails: a usable
+     * profile is usable either way, and [wifiProfile] refuses another one,
+     * whose keys don't count.
      */
-    private fun updateServerKeys(connection: EstHttp.Connection, provenBy: String?, body: ByteArray) {
-        val listed = Profiles.serverKeys(body) ?: return
+    private fun updateServerKeys(connection: EstHttp.Connection, provenBy: String?, answer: EstHttp.Response) {
+        if (!isJson(answer.contentType)) return
+        try {
+            Profiles.parse(answer.body)
+        } catch (e: IllegalArgumentException) {
+            return
+        }
+        val listed = Profiles.serverKeys(answer.body) ?: return
         if (provenBy != null) {
             if (provenBy !in listed) {
                 log("The server's key list doesn't have the key it uses; keeping the known keys")
@@ -406,7 +412,7 @@ class EstClient(
             return
         }
         try {
-            prove(connection, listed)
+            prove(connection, listed, last = true)
         } catch (e: IOException) {
             log("Not requiring server proofs yet: ${Errors.describe(e)}")
             return
@@ -472,6 +478,9 @@ class EstClient(
     /** The server's machine-readable reason for an error, if it has a well-formed one. */
     private fun reason(response: EstHttp.Response): String? =
         response.header("Enroll-Error")?.trim()?.takeIf { reasonPattern.matches(it) }?.let { Untrusted.text(it) }
+
+    private fun isJson(contentType: String?): Boolean =
+        contentType?.substringBefore(';')?.trim()?.lowercase() == "application/json"
 
     private fun certificates(response: Response): List<X509Certificate> {
         val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()

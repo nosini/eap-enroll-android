@@ -475,6 +475,21 @@ class ServerProofTest {
     }
 
     @Test
+    fun keysFromAnUnusableProfileDoNotCount() {
+        setUp()
+        val state = store.load()!!
+        val credential = ClientCredential(keys.keyPair(state.deviceAlias).private, state.deviceChain)
+        val client = EstClient(
+            server.url, server.caFingerprint, credential, serverKeys = listOf(fingerprint(ACTIVE)),
+            exporter = exporter, sessionTickets = NoSessionTicketRefuser,
+        )
+        val list = "\"server_slh_dsa_keys\":[\"${fingerprint(ACTIVE)}\",\"${fingerprint(OTHER)}\"]"
+        refuse = { FakeEstServer.Answer(200, "{$list}", mapOf("Content-Type" to "application/json")) }
+        assertThrows(IllegalArgumentException::class.java) { client.wifiProfile() }
+        assertEquals(listOf(fingerprint(ACTIVE)), client.serverKeys)
+    }
+
+    @Test
     fun aMissingKeyNeedsANewSetup() {
         setUp()
         wrapping.keys.clear()

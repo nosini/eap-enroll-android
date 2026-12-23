@@ -417,6 +417,63 @@ class ServerProofTest {
         noProblems()
     }
 
+    /** An enrolled phone without ML-DSA and SLH-DSA keys, with a server that now has a key. */
+    private fun setUpWithoutKeys() {
+        listed = null
+        mlDsa.createFailure = MlDsaUnavailableException("not yet")
+        setUp(pin = null)
+        listed = listOf(fingerprint(ACTIVE))
+        mlDsa.createFailure = null
+        server.requests.clear()
+    }
+
+    private fun renewals() = server.requests.filter { it.path == "device/simplereenroll" }
+
+    @Test
+    fun aRefusedMlDsaKeyDoesNotHoldUpTheSlhDsaKey() {
+        setUpWithoutKeys()
+        build = "build-2"
+        refuse = { request ->
+            if ("ml-dsa-key" in request.headers) refusal(400, "bad_ml_dsa_key") else null
+        }
+        // The first check has no pins yet when it starts, but both keys to add when it renews.
+        assertEquals(Enroller.Outcome.OK, enroller.maintain(byUser = true))
+        assertEquals(1, renewals().size)
+        var state = store.load()!!
+        assertEquals("build-2", state.mlDsaUnavailableOn)
+        assertNull(state.slhDsaRefusedOn)
+        assertNull(state.slhDsaAlias)
+
+        // The next one adds the SLH-DSA key without the refused one.
+        assertEquals(Enroller.Outcome.OK, enroller.maintain())
+        assertEquals(2, renewals().size)
+        assertFalse("ml-dsa-key" in renewals().last().headers)
+        state = store.load()!!
+        assertNotNull(state.slhDsaAlias)
+        assertNull(state.mlDsaAlias)
+        assertEquals("build-2", state.mlDsaUnavailableOn)
+        noProblems()
+    }
+
+    @Test
+    fun aRefusedSlhDsaKeyDoesNotHoldUpTheMlDsaKey() {
+        setUpWithoutKeys()
+        build = "build-2"
+        refuse = { request ->
+            if ("slh-dsa-key" in request.headers) refusal(400, "bad_slh_dsa_key") else null
+        }
+        assertEquals(Enroller.Outcome.OK, enroller.maintain(byUser = true))
+        assertEquals("build-2", store.load()!!.slhDsaRefusedOn)
+        assertNull(store.load()!!.mlDsaUnavailableOn)
+        assertEquals(Enroller.Outcome.OK, enroller.maintain())
+        assertNotNull(store.load()!!.mlDsaAlias)
+        assertNull(store.load()!!.slhDsaAlias)
+        // Nothing is left to add on this OS build.
+        server.requests.clear()
+        assertEquals(Enroller.Outcome.OK, enroller.maintain())
+        assertEquals(emptyList<String>(), paths())
+    }
+
     @Test
     fun aMissingKeyNeedsANewSetup() {
         setUp()

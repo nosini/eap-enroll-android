@@ -689,14 +689,19 @@ class Enroller(
                         // Only adding a key, to a credential that works as
                         // it is: a lasting refusal waits for the next OS
                         // build rather than making new keys on every check.
-                        // Temporary failures go the normal way below.
+                        // Temporary failures go the normal way below. With
+                        // both keys new and one of them refused, the other
+                        // is tried on its own by the next check.
+                        val both = preparedMlDsaAlias != null && preparedSlhDsaAlias != null
+                        val mlDsaRefused = preparedMlDsaAlias != null && !(both && isBadSlhDsaKey(e))
+                        val slhDsaRefused = preparedSlhDsaAlias != null && !(both && isBadMlDsaKey(e))
                         state = state.copy(
-                            mlDsaUnavailableOn = if (preparedMlDsaAlias != null) osBuild() else state.mlDsaUnavailableOn,
-                            slhDsaRefusedOn = if (preparedSlhDsaAlias != null) osBuild() else state.slhDsaRefusedOn,
+                            mlDsaUnavailableOn = if (mlDsaRefused) osBuild() else state.mlDsaUnavailableOn,
+                            slhDsaRefusedOn = if (slhDsaRefused) osBuild() else state.slhDsaRefusedOn,
                         )
                         store.save(state)
                         val added = listOfNotNull(
-                            preparedMlDsaAlias?.let { "ML-DSA" }, preparedSlhDsaAlias?.let { "SLH-DSA" },
+                            "ML-DSA".takeIf { mlDsaRefused }, "SLH-DSA".takeIf { slhDsaRefused },
                         ).joinToString(" and an ")
                         log("Renewing to add an $added key failed; trying again after the next OS update: " +
                             Errors.describe(e))
@@ -1088,7 +1093,9 @@ class Enroller(
         val next = try {
             val newAlias = newDeviceKey { keys.create(challenge = challenge) }
             alias = newAlias
-            if (newMlDsaAlias == null) {
+            // Not again on an OS build where making the key failed or the
+            // server refused it: that would fail the whole renewal.
+            if (newMlDsaAlias == null && (state.mlDsaAlias != null || state.mlDsaUnavailableOn != osBuild())) {
                 newMlDsaAlias = newDeviceKey {
                     try {
                         mlDsaKeys.create(challenge)

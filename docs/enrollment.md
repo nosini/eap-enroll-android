@@ -350,7 +350,11 @@ restarts, needs a network) does whatever is due:
   app has a fingerprint of the server's key. If the key can't be made, the
   check continues without an error and the next one tries again. A lasting
   refusal (`400 bad_slh_dsa_key` or `403 attestation_refused`) records the
-  OS build (`slh_dsa_refused_on`), like above.
+  OS build (`slh_dsa_refused_on`), like above. If a renewal adds both keys
+  and the server refuses one of them, only that one waits, and the next
+  check adds the other.
+- A key that waits for the next OS build is left out of every other renewal
+  too, so it can't make those fail.
 - A credential that has an ML-DSA or SLH-DSA key can't renew without a new
   one: if the phone can't make it, the current credential is kept and the
   renewal's failure decides what happens next.
@@ -359,10 +363,10 @@ restarts, needs a network) does whatever is due:
   check renews again with the same credential (and new keys). The
   server retires a credential it issued but never saw used, so only the
   credential from an answer that actually arrived is ever stored and used.
-- A renewal that fails over the new key's attestation (`400
-  bad_attestation`, `403 attestation_refused`, `502
-  attestation_status_unavailable`), or because the phone can't make the
-  new key, doesn't hold up the Wi-Fi certificate. The current credential
+- A renewal that fails over the new keys (`400 bad_attestation`, `403
+  attestation_refused`, `502 attestation_status_unavailable`, `400
+  bad_ml_dsa_key`, `400 bad_slh_dsa_key`), or because the phone can't make
+  them, doesn't hold up the Wi-Fi certificate. The current credential
   still works and `wifi/simpleenroll` isn't attested, so a Wi-Fi
   certificate that is due is renewed in the same check.
 - Once the new credential is stored, the old one is never used again: the

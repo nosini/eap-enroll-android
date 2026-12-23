@@ -175,6 +175,26 @@ class EstHttpTest {
     }
 
     @Test
+    fun anAmbiguousLengthEndsTheConnection() {
+        for ((headers, reusable) in listOf(
+            "Transfer-Encoding: chunked\r\n" to true,
+            "Transfer-Encoding: chunked\r\nContent-Length: 11\r\n" to false,
+        )) {
+            RawTlsServer { connection ->
+                connection.readRequest()
+                connection.write(answer("1\r\nx\r\n0\r\n\r\n", headers))
+            }.use { server ->
+                val context = EstTls.context(server.caFingerprint, null)
+                EstHttp(server.url, EstTls.socketFactory(context, NoSessionTicketRefuser)).connect<Unit> { connection ->
+                    val response = connection.request("GET", "x", null, null, null, last = false)
+                    assertEquals(headers, "x", String(response.body))
+                    assertEquals(headers, reusable, connection.reusable)
+                }
+            }
+        }
+    }
+
+    @Test
     fun refusesBadContentLengths() {
         for (headers in listOf(
             "Content-Length: 5\r\nContent-Length: 6\r\n",

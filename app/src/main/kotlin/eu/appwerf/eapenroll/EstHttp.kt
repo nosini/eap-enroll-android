@@ -319,7 +319,9 @@ internal class EstHttp(
         }
         // Without a length the body ends with the connection, and an error's
         // body may not have been read to its end.
-        val delimited = transferEncoding != null || responseHeaders["content-length"] != null
+        // With both headers, where the body ends is ambiguous (RFC 9112,
+        // section 6.3).
+        val delimited = (transferEncoding != null) != (responseHeaders["content-length"] != null)
         return Response(status, reason, responseHeaders, body, keepsOpen && success && delimited)
     }
 

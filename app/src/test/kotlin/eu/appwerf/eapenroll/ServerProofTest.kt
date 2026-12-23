@@ -509,8 +509,21 @@ class ServerProofTest {
         val changed = stored.ciphertext.also { it[0] = (it[0] + 1).toByte() }
         file.writeBytes(StoredKey(alias, stored.iv, changed, publicKey).encode())
         assertThrows(MissingDeviceKeyException::class.java) { slhDsa.sign(alias, message) }
+        for (damaged in listOf(
+            StoredKey(alias, ByteArray(0), stored.ciphertext, publicKey),
+            StoredKey(alias, stored.iv, ByteArray(0), publicKey),
+            StoredKey(alias, stored.iv, stored.ciphertext.copyOf(100), publicKey),
+        )) {
+            file.writeBytes(damaged.encode())
+            assertThrows(MissingDeviceKeyException::class.java) { slhDsa.publicKey(alias) }
+            assertThrows(MissingDeviceKeyException::class.java) { slhDsa.sign(alias, message) }
+        }
         file.writeBytes(intact.copyOf(50))
         assertThrows(MissingDeviceKeyException::class.java) { slhDsa.sign(alias, message) }
+        // A key whose file can't take its name leaves nothing behind.
+        File(folder.root, "$alias.tmp").writeBytes(ByteArray(3))
+        slhDsa.delete(alias)
+        assertTrue(folder.root.list()!!.isEmpty())
     }
 
     @Test

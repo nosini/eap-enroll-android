@@ -89,6 +89,8 @@ class WrappedSlhDsaKeys(
         val privateKey = try {
             wrapping.decrypt(alias, WrappingKeys.Encrypted(stored.iv, stored.ciphertext))
         } catch (e: AEADBadTagException) {
+            // Only this one means damage: the Keystore wraps its own
+            // failures, temporary ones too, in the other exceptions.
             throw MissingDeviceKeyException(alias)
         }
         try {
@@ -100,6 +102,7 @@ class WrappedSlhDsaKeys(
 
     override fun delete(alias: String) {
         File(dir, alias).delete()
+        File(dir, alias + TEMPORARY).delete()
         wrapping.delete(alias)
     }
 
@@ -118,7 +121,9 @@ class WrappedSlhDsaKeys(
         } catch (e: IllegalArgumentException) {
             throw MissingDeviceKeyException(alias)
         }
-        if (stored.alias != alias || stored.publicKey.size != SlhDsa.PUBLIC_KEY_LENGTH) {
+        if (stored.alias != alias || stored.publicKey.size != SlhDsa.PUBLIC_KEY_LENGTH ||
+            stored.iv.size != IV_LENGTH || stored.ciphertext.size != SlhDsa.PRIVATE_KEY_LENGTH + TAG_LENGTH
+        ) {
             throw MissingDeviceKeyException(alias)
         }
         return stored
@@ -140,5 +145,9 @@ class WrappedSlhDsaKeys(
     companion object {
         const val PREFIX = "slhdsa-"
         private const val TEMPORARY = ".tmp"
+
+        /** AES-GCM's, as every Cipher makes them by default. */
+        private const val IV_LENGTH = 12
+        private const val TAG_LENGTH = 16
     }
 }

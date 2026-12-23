@@ -34,7 +34,7 @@ For a phone test, run the harness by hand and reach it through
 ```sh
 build/e2e/e2e-harness -dir build/e2e/phone -eap-enroll /path/to/eap-enroll \
   -public-port 8443 [-device-ttl 1h] [-wifi-ttl 2h] [-wifi-key-curves P-384,P-521] \
-  [-require-ml-dsa-key] \
+  [-require-ml-dsa-key] [-server-key [-require-slh-dsa-key]] [-require-pq-key-exchange] \
   [-attestation-roots /path/to/attestation-roots.pem -app-signing-cert SHA256
    [-verified-boot-key HEX]]
 ```
@@ -65,6 +65,21 @@ build/e2e/e2e-harness -dir build/e2e/phone -eap-enroll /path/to/eap-enroll \
   ML-DSA key (`403 ml_dsa_key_required`). Without it, the server accepts
   them with or without one. `EndToEndTest` runs without it: a JVM can't
   export TLS keying material, so it can't sign requests.
+- `-server-key`: the server has an SLH-DSA key (called `a`) and a standby
+  key (`b`), so its setup links have `slh` and it proves itself to the app.
+  `EndToEndTest` runs without it, for the same reason.
+- `-require-slh-dsa-key` (with `-server-key`): the server refuses device
+  credentials without an SLH-DSA key (`403 slh_dsa_key_required`).
+- `-require-pq-key-exchange`: the server refuses connections whose key
+  exchange has no ML-KEM (`403 pq_key_exchange_required`).
+- `POST …/server-key?active=A&standby=B` restarts the server with other
+  SLH-DSA keys, called `A` and `B`; a new name makes a new key. For example
+  `active=b&standby=c` rotates the keys. Without parameters the server has
+  no key. Enrolled phones stay enrolled.
+- A debug build signs with SLH-DSA far too slowly while the phone is locked
+  (about 18 seconds per signature instead of 2.5), so the server closes the
+  connection before a background renewal is sent. Set `isDebuggable = false`
+  for the debug build type to test those.
 - `POST …/code` (control URL in `build/e2e/phone/control`) runs the
   `eap-enroll` binary, which answers `exit status 1: <its stderr>` on
   failure. The fake OpenBao has only `alice` enabled (`bob` is

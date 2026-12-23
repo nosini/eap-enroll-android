@@ -21,6 +21,10 @@
 //	POST /group?user=U&group=G  changes the user's group in the fake OpenBao
 //	GET  /revoked               serials revoked in OpenBao, JSON {mount: [serial]}
 //	GET  /devices               eap-enroll devices
+//	POST /server-key?active=A&standby=B
+//	                            restarts the server with the SLH-DSA server
+//	                            keys called A and B, made when first named;
+//	                            without them, it has none
 package main
 
 import (
@@ -48,6 +52,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -236,6 +241,9 @@ func main() {
 	appPackage := flag.String("app-package", "eu.appwerf.eapenroll", "with -attestation-roots: the app's package name the attestation must name")
 	wifiKeyCurves := flag.String("wifi-key-curves", "", "comma-separated curves accepted for Wi-Fi keys, e.g. P-384,P-521 (default: the server's, P-384)")
 	requireMLDSA := flag.Bool("require-ml-dsa-key", false, "refuse device credentials without an ML-DSA key (needs a phone that can make one)")
+	withServerKey := flag.Bool("server-key", false, "start with an SLH-DSA server key called a and a standby key called b")
+	requireSLHDSA := flag.Bool("require-slh-dsa-key", false, "with -server-key: refuse device credentials without an SLH-DSA key")
+	requirePQ := flag.Bool("require-pq-key-exchange", false, "refuse connections whose key exchange has no ML-KEM")
 	var appSigningCerts stringList
 	var verifiedBootKeys stringList
 	flag.Var(&verifiedBootKeys, "verified-boot-key", "with -attestation-roots: hex verified-boot key accepted with SelfSigned boot, such as GrapheneOS's (repeatable)")
@@ -247,6 +255,10 @@ func main() {
 	}
 	if *attestationRoots != "" && len(appSigningCerts) == 0 {
 		fmt.Fprintln(os.Stderr, "-attestation-roots needs -app-signing-cert (see ../README.md)")
+		os.Exit(2)
+	}
+	if *requireSLHDSA && !*withServerKey {
+		fmt.Fprintln(os.Stderr, "-require-slh-dsa-key needs -server-key (see ../README.md)")
 		os.Exit(2)
 	}
 	d := must(filepath.Abs(*dir))
@@ -316,6 +328,12 @@ func main() {
 	if *requireMLDSA {
 		cfg["require_ml_dsa_key"] = true
 	}
+	if *requireSLHDSA {
+		cfg["require_slh_dsa_key"] = true
+	}
+	if *requirePQ {
+		cfg["require_pq_key_exchange"] = true
+	}
 	if *wifiKeyCurves != "" {
 		cfg["wifi_key_curves"] = strings.Split(*wifiKeyCurves, ",")
 	}
@@ -334,44 +352,24 @@ func main() {
 			cfg["key_attestation"].(map[string]any)["verified_boot_keys"] = []string(verifiedBootKeys)
 		}
 	}
-	config := write(d, "config.json", string(must(json.MarshalIndent(cfg, "", "  "))))
-
-	serverLog := must(os.Create(filepath.Join(d, "server.log")))
-	server := exec.Command(*bin, "serve", "-config", config)
-	server.Stdout, server.Stderr = serverLog, serverLog
-	server.Env = serverEnv
-	must(0, server.Start())
-	exited := make(chan error, 1)
-	go func() { exited <- server.Wait() }()
+	srv := &server{
+		bin: *bin, dir: d, addr: fmt.Sprintf("127.0.0.1:%d", port), env: serverEnv,
+		config: filepath.Join(d, "config.json"), cfg: cfg,
+		log: must(os.Create(filepath.Join(d, "server.log"))), died: make(chan error, 1),
+	}
+	active, standby := "", ""
+	if *withServerKey {
+		active, standby = "a", "b"
+	}
+	must(0, srv.useKeys(active, standby))
+	must(0, srv.start())
 	// On the way out, let the server finish (it revokes its OpenBao token
 	// at exit) before the fake OpenBao goes away with this process.
-	defer func() {
-		server.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(5 * time.Second):
-			server.Process.Kill()
-		}
-	}()
-	for i := 0; ; i++ {
-		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err == nil {
-			c.Close()
-			break
-		}
-		if i > 100 {
-			log.Fatal("eap-enroll serve didn't start; see server.log")
-		}
-		select {
-		case err := <-exited:
-			log.Fatalf("eap-enroll serve exited: %v; see server.log", err)
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+	defer srv.stop()
 
 	run := func(w http.ResponseWriter, args ...string) {
 		var out, errOut bytes.Buffer
-		cmd := exec.Command(*bin, append([]string{args[0], "-config", config}, args[1:]...)...)
+		cmd := exec.Command(*bin, append([]string{args[0], "-config", srv.config}, args[1:]...)...)
 		cmd.Stdout, cmd.Stderr = &out, &errOut
 		cmd.Env = serverEnv
 		if err := cmd.Run(); err != nil {
@@ -393,6 +391,16 @@ func main() {
 		bao.groups[r.URL.Query().Get("user")] = r.URL.Query().Get("group")
 		bao.mu.Unlock()
 	})
+	mux.HandleFunc("POST /server-key", func(w http.ResponseWriter, r *http.Request) {
+		srv.stop()
+		err := srv.useKeys(r.URL.Query().Get("active"), r.URL.Query().Get("standby"))
+		if startErr := srv.start(); err == nil {
+			err = startErr
+		}
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+		}
+	})
 	mux.HandleFunc("GET /revoked", func(w http.ResponseWriter, r *http.Request) {
 		bao.mu.Lock()
 		defer bao.mu.Unlock()
@@ -410,8 +418,108 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case <-stop:
-	case err := <-exited:
+	case err := <-srv.died:
 		log.Fatalf("eap-enroll serve exited: %v; see server.log", err)
+	}
+}
+
+// server runs "eap-enroll serve", again with another configuration when the
+// server keys change.
+type server struct {
+	bin, dir, addr, config string
+	env                    []string
+	cfg                    map[string]any
+	log                    *os.File
+	// Gets the error of a server that exited without stop.
+	died chan error
+
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	exited   chan struct{}
+	stopping bool
+}
+
+var keyName = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
+
+// useKeys writes the configuration with the server keys called active and
+// standby; an empty name is no key.
+func (s *server) useKeys(active, standby string) error {
+	keys := map[string]any{}
+	for option, name := range map[string]string{"key_file": active, "standby_key": standby} {
+		if name == "" {
+			continue
+		}
+		if !keyName.MatchString(name) {
+			return fmt.Errorf("bad server key name %q", name)
+		}
+		file := filepath.Join(s.dir, "slh-dsa-"+name+".pem")
+		args := []string{"server-key", file}
+		if _, err := os.Stat(file); err != nil {
+			args = []string{"server-key", "-new", file}
+		}
+		out, err := exec.Command(s.bin, args...).Output()
+		if err != nil {
+			return fmt.Errorf("eap-enroll server-key: %w", err)
+		}
+		if option == "key_file" {
+			keys[option] = file
+		} else {
+			keys[option] = strings.TrimSpace(string(out))
+		}
+	}
+	delete(s.cfg, "server_slh_dsa")
+	if active != "" {
+		s.cfg["server_slh_dsa"] = keys
+	}
+	return os.WriteFile(s.config, must(json.MarshalIndent(s.cfg, "", "  ")), 0o600)
+}
+
+// start starts the server and returns once it takes connections.
+func (s *server) start() error {
+	cmd := exec.Command(s.bin, "serve", "-config", s.config)
+	cmd.Stdout, cmd.Stderr, cmd.Env = s.log, s.log, s.env
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	exited := make(chan struct{})
+	s.mu.Lock()
+	s.cmd, s.exited, s.stopping = cmd, exited, false
+	s.mu.Unlock()
+	go func() {
+		err := cmd.Wait()
+		s.mu.Lock()
+		stopping := s.stopping
+		s.mu.Unlock()
+		close(exited)
+		if !stopping {
+			s.died <- err
+		}
+	}()
+	for range 100 {
+		if c, err := net.Dial("tcp", s.addr); err == nil {
+			c.Close()
+			return nil
+		}
+		select {
+		case <-exited:
+			return fmt.Errorf("eap-enroll serve exited; see server.log")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("eap-enroll serve didn't start; see server.log")
+}
+
+func (s *server) stop() {
+	s.mu.Lock()
+	s.stopping = true
+	cmd, exited := s.cmd, s.exited
+	s.mu.Unlock()
+	cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		cmd.Process.Kill()
+		<-exited
 	}
 }
 

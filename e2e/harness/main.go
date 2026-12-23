@@ -40,6 +40,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -367,7 +368,11 @@ func main() {
 	// at exit) before the fake OpenBao goes away with this process.
 	defer srv.stop()
 
+	// One at a time: /server-key replaces the configuration the others read.
+	var commands sync.Mutex
 	run := func(w http.ResponseWriter, args ...string) {
+		commands.Lock()
+		defer commands.Unlock()
 		var out, errOut bytes.Buffer
 		cmd := exec.Command(*bin, append([]string{args[0], "-config", srv.config}, args[1:]...)...)
 		cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -392,12 +397,20 @@ func main() {
 		bao.mu.Unlock()
 	})
 	mux.HandleFunc("POST /server-key", func(w http.ResponseWriter, r *http.Request) {
-		srv.stop()
-		err := srv.useKeys(r.URL.Query().Get("active"), r.URL.Query().Get("standby"))
-		if startErr := srv.start(); err == nil {
-			err = startErr
+		commands.Lock()
+		defer commands.Unlock()
+		active, standby := r.URL.Query().Get("active"), r.URL.Query().Get("standby")
+		if active == "" && *requireSLHDSA {
+			http.Error(w, "-require-slh-dsa-key needs an active key", 400)
+			return
 		}
-		if err != nil {
+		// With an error here, the server keeps running as it was.
+		if err := srv.useKeys(active, standby); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		srv.stop()
+		if err := srv.start(); err != nil {
 			http.Error(w, err.Error(), 500)
 		}
 	})
@@ -430,13 +443,14 @@ type server struct {
 	env                    []string
 	cfg                    map[string]any
 	log                    *os.File
-	// Gets the error of a server that exited without stop.
+	// Gets the error of a server that exited after start and without stop.
 	died chan error
 
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	exited   chan struct{}
-	stopping bool
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	exited chan struct{}
+	// From a successful start until stop.
+	running bool
 }
 
 var keyName = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
@@ -444,6 +458,12 @@ var keyName = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 // useKeys writes the configuration with the server keys called active and
 // standby; an empty name is no key.
 func (s *server) useKeys(active, standby string) error {
+	if standby != "" && active == "" {
+		return errors.New("a standby key needs an active key")
+	}
+	if active != "" && active == standby {
+		return errors.New("the standby key can't be the active key")
+	}
 	keys := map[string]any{}
 	for option, name := range map[string]string{"key_file": active, "standby_key": standby} {
 		if name == "" {
@@ -483,22 +503,30 @@ func (s *server) start() error {
 	}
 	exited := make(chan struct{})
 	s.mu.Lock()
-	s.cmd, s.exited, s.stopping = cmd, exited, false
+	s.cmd, s.exited = cmd, exited
 	s.mu.Unlock()
 	go func() {
 		err := cmd.Wait()
-		s.mu.Lock()
-		stopping := s.stopping
-		s.mu.Unlock()
 		close(exited)
-		if !stopping {
+		s.mu.Lock()
+		running := s.running
+		s.mu.Unlock()
+		if running {
 			s.died <- err
 		}
 	}()
 	for range 100 {
 		if c, err := net.Dial("tcp", s.addr); err == nil {
 			c.Close()
-			return nil
+			s.mu.Lock()
+			s.running = true
+			s.mu.Unlock()
+			select {
+			case <-exited:
+				return errors.New("eap-enroll serve exited; see server.log")
+			default:
+				return nil
+			}
 		}
 		select {
 		case <-exited:
@@ -511,7 +539,7 @@ func (s *server) start() error {
 
 func (s *server) stop() {
 	s.mu.Lock()
-	s.stopping = true
+	s.running = false
 	cmd, exited := s.cmd, s.exited
 	s.mu.Unlock()
 	cmd.Process.Signal(syscall.SIGTERM)

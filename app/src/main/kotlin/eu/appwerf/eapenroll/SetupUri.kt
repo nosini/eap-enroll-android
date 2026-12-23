@@ -6,7 +6,8 @@ import java.net.URLDecoder
 
 /**
  * The setup link from the enrollment server's QR code:
- * `eapenroll://setup?v=1&url=<service URL>&ca=<SHA-256 hex>&code=<one-time code>`.
+ * `eapenroll://setup?v=1&url=<service URL>&ca=<SHA-256 hex>&code=<one-time code>&slh=<SHA-256 hex>`,
+ * where `slh` is optional.
  */
 class SetupUri private constructor(
     /** Base URL of the service, `https://host[:port]`, without a trailing slash. */
@@ -15,9 +16,15 @@ class SetupUri private constructor(
     val caFingerprint: String,
     /** One-time code; never log it. */
     val code: String,
+    /**
+     * Lower-case hex SHA-256 of the service's SLH-DSA key, which has to
+     * prove every connection before the code is sent; null if the service
+     * has none.
+     */
+    val serverKey: String? = null,
 ) {
     /** Doesn't include the code, so it can be logged. */
-    override fun toString() = "SetupUri(url=$serverUrl, ca=$caFingerprint)"
+    override fun toString() = "SetupUri(url=$serverUrl, ca=$caFingerprint, slh=$serverKey)"
 
     companion object {
         private val fingerprintPattern = Regex("[0-9a-fA-F]{64}")
@@ -53,7 +60,11 @@ class SetupUri private constructor(
             require(fingerprintPattern.matches(ca)) { "Invalid CA fingerprint in setup link" }
             val code = params["code"] ?: throw IllegalArgumentException("Setup link has no code")
             require(codePattern.matches(code)) { "Invalid one-time code in setup link" }
-            return SetupUri(serverUrl, ca.lowercase(), code)
+            val serverKey = params["slh"]
+            require(serverKey == null || fingerprintPattern.matches(serverKey)) {
+                "Invalid server key fingerprint in setup link"
+            }
+            return SetupUri(serverUrl, ca.lowercase(), code, serverKey?.lowercase())
         }
 
         /** Accepts `https://host[:port]` (a lone trailing slash is dropped); anything else throws. */

@@ -69,7 +69,7 @@ class EstClientTest {
         server.answer = {
             val certificates = FakeEstServer.issue(it, issuer, "alice")
             // Base64 with line breaks is allowed; this is just too much of it.
-            FakeEstServer.Answer(200, certificates.body + "\r\n".repeat(140 * 1024), certificates.headers)
+            FakeEstServer.Answer(200, certificates.body + "\r\n".repeat(140 * 1024).toByteArray(), certificates.headers)
         }
         val e = assertThrows(IOException::class.java) { enrollDevice(client()) }
         assertTrue(e.message, e.message!!.contains("larger than 256 KiB"))

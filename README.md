@@ -18,6 +18,8 @@ need device management, a work profile or Google Play services.
 - A second, post-quantum key per device credential (ML-DSA-87), in the
   phone's TEE, signs every request to the server. It needs Android 17 QPR1
   or later.
+- If the server has an SLH-DSA key, it proves itself to the phone with that
+  key on every connection. This works on every supported Android version.
 - A manual mode for any CA: the app makes the key and a certificate
   request (CSR) to be signed by the CA, and imports the certificate.
 
@@ -67,7 +69,9 @@ of the release:
    `eap-enroll code` on the server, which shows a QR code with an
    `eapenroll://setup?...` link. The code works once and expires after a
    few minutes. If setup fails, the app says whether the same link can be
-   tried again or a new one is needed.
+   tried again or a new one is needed. If the server has an SLH-DSA key,
+   the link also carries that key's fingerprint, and the app sends the
+   code only after the server has proven that it has the key.
 2. Scan the QR code. If the camera app opens the link, EAP Enroll opens
    with it filled in. Otherwise copy the link, open EAP Enroll and tap
    **Paste link**.
@@ -109,11 +113,14 @@ renewed early to add it once the phone can make it.
 
 The main screen shows whether everything is in order, the details of both
 certificates, and where the device's ML-DSA key lives (`TEE, attested`)
-or `none` on a phone or app that can't make one. A notification warns if a certificate is close to
-expiring and renewal hasn't worked, or if the server has refused the
-phone.
+or `none` on a phone or app that can't make one. **Server proof** says
+whether the server has to prove itself with its SLH-DSA key as well as its
+TLS certificate. A notification warns if a certificate is close to expiring
+and renewal hasn't worked, or if the server has refused the phone.
 
-- **Check now** runs the daily check straight away.
+- **Check now** runs the daily check straight away. On a phone that doesn't
+  require server proofs yet, it also asks whether the server has an SLH-DSA
+  key, instead of waiting for the next Wi-Fi renewal.
 - **Renew certificate** gets a new Wi-Fi certificate even if nothing is
   due. It refuses while the current certificate hasn't been confirmed.
 - **Remove enrollment** (in the menu) deletes the app's keys and
@@ -168,6 +175,12 @@ Manual certificates aren't renewed; repeat the steps before they expire.
   the local network needs the **Nearby devices** permission. Allow it in
   the app's settings; tapping **Allow nearby devices** on the main screen
   opens them if Android won't ask any more.
+- **"The server didn't prove itself" or "proved itself with an unknown
+  key".** The server answered, but not with an SLH-DSA key the phone knows.
+  Something may be intercepting the connection, or the server's key was
+  removed, or replaced twice since the phone's last Wi-Fi renewal. The app
+  sent nothing else and keeps the enrollment. It tries again on its own; if
+  the server's keys really changed, the phone needs a new setup link.
 - **The camera shows the link but doesn't open the app.** Some camera
   apps, including GrapheneOS Camera, don't open `eapenroll://` links. Paste
   the link instead.
@@ -222,6 +235,13 @@ them; a phone that can't make one then needs a new setup link once it can.
 A server that doesn't require them yet accepts the credential and the app
 adds the key at an early renewal.
 
+A server can also have an SLH-DSA-SHA2-256f key. SLH-DSA rests on nothing
+but a hash function, so it stays safe even if both elliptic curves and
+lattices (which ML-DSA is built on) are broken. The phone gets the key's
+fingerprint from the setup link, or from the server once it's enrolled.
+From then on the server has to sign a value from each new TLS connection
+before the app sends its request, so a forged TLS certificate isn't enough
+to pose as the server.
 More detail:
 
 - [docs/enrollment.md](docs/enrollment.md): setup, renewal, confirmation,

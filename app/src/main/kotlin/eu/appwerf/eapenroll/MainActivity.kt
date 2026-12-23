@@ -380,6 +380,10 @@ class MainActivity : Activity() {
         )
         detail(R.string.detail_server, state.serverUrl)
         detail(
+            R.string.detail_server_proof,
+            getString(if (state.serverKeys.isEmpty()) R.string.server_proof_none else R.string.server_proof_required),
+        )
+        detail(
             R.string.detail_last_check,
             if (state.lastSuccessAt > 0) time.format(Date(state.lastSuccessAt)) else getString(R.string.never),
         )

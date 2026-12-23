@@ -181,6 +181,11 @@ data class EnrollmentState(
     val previousMlDsaAlias: String? = null,
     /** The OS build on which making an ML-DSA key failed; the early renewal waits for the next one. */
     val mlDsaUnavailableOn: String? = null,
+    /**
+     * Fingerprints of the server's SLH-DSA keys. With any, the server has to
+     * prove itself with one of them on every connection.
+     */
+    val serverKeys: List<String> = emptyList(),
     val profile: WifiProfile? = null,
     /** The network is WPA3-Enterprise only; chosen at setup. */
     val wpa3: Boolean = false,
@@ -230,6 +235,7 @@ data class EnrollmentState(
         mlDsaAlias?.let { put("ml_dsa_alias", it) }
         previousMlDsaAlias?.let { put("previous_ml_dsa_alias", it) }
         mlDsaUnavailableOn?.let { put("ml_dsa_unavailable_on", it) }
+        put("server_slh_dsa_keys", JSONArray(serverKeys))
         profile?.let { put("profile", Profiles.toJson(it)) }
         put("wpa3", wpa3)
         wifiChain?.let { put("wifi_chain", Pem.encodeChain(it)) }
@@ -268,6 +274,7 @@ data class EnrollmentState(
             mlDsaAlias = json.optStringOrNull("ml_dsa_alias"),
             previousMlDsaAlias = json.optStringOrNull("previous_ml_dsa_alias"),
             mlDsaUnavailableOn = json.optStringOrNull("ml_dsa_unavailable_on"),
+            serverKeys = json.optStringList("server_slh_dsa_keys"),
             profile = json.optJSONObject("profile")?.let { Profiles.fromJson(it) },
             wpa3 = json.optBoolean("wpa3", wpa3),
             wifiChain = json.optStringOrNull("wifi_chain")?.let { Pem.certificates(it.toByteArray()) },
@@ -359,6 +366,9 @@ class Enroller(
         val alias = keys.create(challenge = challenge)
         var mlDsaAlias: String? = null
         var mlDsaUnavailableOn: String? = null
+        // Only this link's key counts for the setup. The stored ones stay in
+        // force for the current enrollment unless this setup replaces it.
+        val serverKeys = listOfNotNull(link.serverKey)
         val chain = try {
             mlDsaAlias = try {
                 mlDsaKeys.create(challenge)
@@ -374,6 +384,7 @@ class Enroller(
             val newMlDsa = mlDsaAlias?.let(::newMlDsaKey)
             val chain = EstClient(
                 link.serverUrl, link.caFingerprint, exporter = exporter, sessionTickets = sessionTickets,
+                serverKeys = serverKeys, log = log,
             ).use {
                 it.enrollDevice(link.code, Csr.create(keyPair, "eap-enroll"), keys.attestation(alias), newMlDsa)
             }
@@ -387,6 +398,7 @@ class Enroller(
                 link.serverUrl, link.caFingerprint, alias, chain, wpa3 = wpa3,
                 mlDsaAlias = mlDsaAlias,
                 mlDsaUnavailableOn = mlDsaUnavailableOn,
+                serverKeys = serverKeys,
                 pendingWifiKeyAliases = previous?.let { listOfNotNull(it.wifiKeyAlias) + it.pendingWifiKeyAliases }
                     .orEmpty().distinct(),
                 oldWifiKeyAliases = previous?.oldWifiKeyAliases.orEmpty(),
@@ -552,8 +564,14 @@ class Enroller(
             }
             // With nothing due, nothing else would be sent at all.
             // wifi/profile is authenticated and checks the account; without a
-            // profile on the server (404) it proves nothing.
-            if (!accountChecked && client(state).wifiProfile() != null) gotThrough()
+            // profile on the server (404) it proves nothing. It also brings
+            // the server's keys, which a user's check fetches if there are
+            // none yet instead of waiting for the next Wi-Fi renewal.
+            if (!accountChecked || (byUser && !renewWifi && state.serverKeys.isEmpty())) {
+                val (next, profile) = fetchProfile(state)
+                state = next
+                if (profile != null) gotThrough()
+            }
             if (state.previousDeviceAlias != null) {
                 state = retirePreviousCredential(state)
                 // Retired only after an authenticated answer: without a
@@ -738,6 +756,12 @@ class Enroller(
             fail(state, e, Problem.NEEDS_SETUP)
             Outcome.STOPPED
         }
+        // About the connection, not the device: another network or an
+        // update may change it.
+        isKeyExchangeRefused(e) -> {
+            fail(state, e, null)
+            Outcome.LATER
+        }
         e.status == 403 && e.reason == "user_disabled" -> {
             fail(state, e, Problem.USER_DISABLED)
             Outcome.STOPPED
@@ -827,7 +851,13 @@ class Enroller(
         checkNotExpired(certificate)
         // Without the ML-DSA key the credential can't be used any more.
         state.mlDsaAlias?.let { mlDsaKeys.chain(it) }
-        client?.let { if (clientCredential == certificate && clientMlDsaAlias == state.mlDsaAlias) return it }
+        client?.let {
+            if (clientCredential == certificate && clientMlDsaAlias == state.mlDsaAlias &&
+                it.serverKeys == state.serverKeys
+            ) {
+                return it
+            }
+        }
         closeClient()
         val keyPair = keys.keyPair(state.deviceAlias)
         val signer = state.mlDsaAlias?.let { alias ->
@@ -839,7 +869,23 @@ class Enroller(
             ClientCredential(keyPair.private, state.deviceChain, signer),
             exporter = exporter,
             sessionTickets = sessionTickets,
-        ).also { client = it; clientCredential = certificate; clientMlDsaAlias = state.mlDsaAlias }
+            serverKeys = state.serverKeys,
+            log = log,
+        ).also {
+            client = it
+            clientCredential = certificate
+            clientMlDsaAlias = state.mlDsaAlias
+        }
+    }
+
+    /** The server's profile (null if it has none), and the state with the server keys that came with it, stored. */
+    private fun fetchProfile(state: EnrollmentState): Pair<EnrollmentState, WifiProfile?> {
+        val client = client(state)
+        val profile = client.wifiProfile()
+        if (client.serverKeys == state.serverKeys) return state to profile
+        val next = state.copy(serverKeys = client.serverKeys)
+        store.save(next)
+        return next to profile
     }
 
     private fun checkNotExpired(credential: X509Certificate) {
@@ -871,16 +917,16 @@ class Enroller(
      * installed in Wi-Fi, and a changed one comes with the next Wi-Fi
      * certificate.
      */
-    private fun retirePreviousCredential(state: EnrollmentState): EnrollmentState {
-        val client = client(state)
-        if (client.wifiProfile() == null) {
+    private fun retirePreviousCredential(current: EnrollmentState): EnrollmentState {
+        val (state, profile) = fetchProfile(current)
+        if (profile == null) {
             val wifi = state.wifiChain?.get(0)
             if (wifi == null || state.confirmPending) {
                 log("The previous device credential isn't retired yet: the server has no Wi-Fi profile")
                 return state
             }
             try {
-                client.confirmWifi(wifi.serialNumber)
+                client(state).confirmWifi(wifi.serialNumber)
             } catch (e: EstException) {
                 if (e.status != 400 || e.reason !in SERIAL_NOT_CURRENT) throw e
             }
@@ -1028,11 +1074,11 @@ class Enroller(
         throw NewDeviceKeyException(e)
     }
 
-    private fun renewWifi(state: EnrollmentState): EnrollmentState {
+    private fun renewWifi(current: EnrollmentState): EnrollmentState {
         wifi.checkAllowed()
         log("Requesting a Wi-Fi certificate")
-        val client = client(state)
-        val profile = client.wifiProfile() ?: state.profile
+        val (state, fetched) = fetchProfile(current)
+        val profile = fetched ?: state.profile
             ?: throw IOException("The server has no Wi-Fi profile")
         val tls13 = wifi.supportsTls13()
         val curves = WifiKeyCurves.usable(profile.wifiKeyCurves, tls13)
@@ -1087,7 +1133,7 @@ class Enroller(
 
         val identity = Certs.commonName(state.deviceChain[0])
         val (chain, wifiIdentity) = try {
-            val issued = client.enrollWifi(Csr.create(pair, identity.ifEmpty { "eap-enroll" }))
+            val issued = client(state).enrollWifi(Csr.create(pair, identity.ifEmpty { "eap-enroll" }))
             checkIssued(issued, pair.public)
             val name = Certs.commonName(issued[0])
             check(name.isNotEmpty()) { "The Wi-Fi certificate has no common name" }
@@ -1194,6 +1240,9 @@ class Enroller(
         private const val DEFAULT_WAIT_S = 15 * 60L
         internal const val MAX_WAIT_S = 24 * 3600L
 
+        /** The connection's key exchange has no ML-KEM, and the server requires it. */
+        private fun isKeyExchangeRefused(e: EstException) = e.status == 403 && e.reason == "pq_key_exchange_required"
+
         private fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
 
         /**
@@ -1202,6 +1251,7 @@ class Enroller(
          * (the server's docs/protocol.md). Null when it can't be said.
          */
         fun setupLinkAdvice(e: Throwable): String? {
+            if (e is ServerProofException) return "The setup code wasn't sent, so the link can be tried again."
             if (e !is EstException) return null
             return when {
                 e.status == 401 -> "The setup link is no longer valid (used, expired or mistyped); a new one is needed."
@@ -1211,6 +1261,7 @@ class Enroller(
                 e.status == 403 && e.reason == "ml_dsa_key_required" ->
                     "The setup link wasn't used up, but this phone can't make the ML-DSA key the server " +
                         "requires (it needs Android 17 QPR1 or later); a new link is needed once it can."
+                isKeyExchangeRefused(e) -> "The setup link wasn't used up and can be tried again."
                 e.status == 403 || e.status == 429 -> "The setup link is used up; a new one is needed."
                 e.status >= 500 -> "The setup link may have been used up. Try it again; " +
                     "if the server then says the code is no longer valid, a new link is needed."
@@ -1324,6 +1375,10 @@ object Errors {
         if (e is CredentialExpiredException || e is MissingDeviceKeyException || e is UnreadableStateException) {
             return "$text. This phone needs a new setup link."
         }
+        if (e is ServerProofException) {
+            return "$text. Nothing else was sent and the enrollment is unchanged. If this keeps happening, " +
+                "ask the administrator; the phone may need a new setup link."
+        }
         // socket() fails with EPERM when the app may not use the network:
         // no INTERNET permission, or a "Network" permission toggled off.
         if (e is java.net.SocketException && e.message?.contains("EPERM") == true) {
@@ -1356,6 +1411,9 @@ object Errors {
             "The server didn't accept this phone's ML-DSA request signature; if this keeps happening, " +
                 "set the phone up again with a new link."
         e.reason == "bad_ml_dsa_key" -> "The server couldn't use this phone's ML-DSA key."
+        e.reason == "pq_key_exchange_required" ->
+            "The enrollment server requires a post-quantum key exchange (ML-KEM), which this connection didn't " +
+                "use; the phone may need an Android update."
         e.reason == "expired_serial" || e.reason == "revoked_serial" || e.reason == "unknown_serial" ->
             "The server doesn't count this Wi-Fi certificate as current (expired, revoked or unknown)."
         e.reason == "credential_superseded" ->

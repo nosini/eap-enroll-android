@@ -40,6 +40,9 @@ what the app does with them. For automated client-server tests, see
    signs every request made with the credential, binds the signature to
    the TLS connection, and is deleted with its credential.
 
+The app also stores the fingerprints of the server's SLH-DSA keys, if it
+has any (see [Server proof](#server-proof)).
+
 The device credential is how the app authenticates renewals: the server
 accepts only client certificates from its device CA, not the Wi-Fi
 certificate from the network's EAP CA, and the app holds no CA
@@ -101,6 +104,52 @@ records the OS build. Such a credential works while the server doesn't
 require ML-DSA keys; a server that does answers `403 ml_dsa_key_required`,
 and only a new setup link on a phone that can make the key helps.
 
+### Server proof
+
+A server can have an SLH-DSA-SHA2-256f key with which it proves itself to
+the phones, in addition to its TLS certificate. The app stores the SHA-256
+fingerprints of the server's keys: the active one and usually a standby
+key. While it has any, every connection starts with the proof, also those
+for requests without a credential:
+
+1. After the TLS handshake the app sends `POST server/proof` without a
+   body. The answer has the server's public key and a signature over the
+   version 2 message (`SignedMessage.kt`) with the purpose `server`. It
+   covers a value exported from this connection and the certificate the
+   server presented.
+2. The app checks that it knows the key and that the signature is valid.
+3. Only then does it send the request, on the same connection. The app never
+   reconnects in between: if the server closes the connection or announces
+   that it will, the request fails unsent.
+
+Until the proof has been checked, nothing the server answers counts,
+whatever its status or reason: the app sends no code, credential signature
+or CSR, doesn't stop or mark the device disabled, and ignores
+`Retry-After`. It logs the failure and tries again with the usual backoff.
+A server that answers `404` because it no longer has a key gets no
+exception, or an attacker could answer the same.
+
+Where the fingerprints come from:
+
+- **Setup link**: its `slh` parameter is the fingerprint of the active key.
+  It applies to all of the setup's connections and replaces the stored
+  fingerprints once the new device credential is stored. A setup with a link
+  without `slh` ends with none stored. A failed setup leaves the current
+  enrollment's fingerprints as they were.
+- **`wifi/profile`**: `server_slh_dsa_keys` lists the current fingerprints.
+  The app takes the list over only if it has the key that proved this very
+  connection. That way a key rotation reaches the phone with the next Wi-Fi
+  renewal.
+- **First fingerprints of an enrolled phone**: an app that has none asks for
+  a proof on the connection the list came over, and stores the list only if
+  one of its keys made a valid proof. So a mistake in the server's
+  configuration can't lock the phone out. **Check now** does this right
+  away; otherwise it happens with the next Wi-Fi renewal.
+- A missing, empty or malformed list never changes anything.
+
+A phone that misses two rotations, or whose server lost its keys, needs a
+new setup link.
+
 ### Key attestation
 
 The server can require Android hardware key attestation for the device
@@ -132,8 +181,10 @@ The administrator runs `eap-enroll code` on the server, which prints a
 setup link, shown as a QR code:
 
 ```
-eapenroll://setup?ca=<SHA-256 hex>&code=<one-time code>&url=https://enroll.example.org:8443&v=1
+eapenroll://setup?ca=<SHA-256 hex>&code=<one-time code>&slh=<SHA-256 hex>&url=https://enroll.example.org:8443&v=1
 ```
+
+`slh` is there only if the server has an SLH-DSA key.
 
 - Scanning the QR code with the camera opens the link in the app (the app
   handles `eapenroll://setup`). The link only fills in the form; enrolling
@@ -161,8 +212,9 @@ eapenroll://setup?ca=<SHA-256 hex>&code=<one-time code>&url=https://enroll.examp
   most). The app checks this within the handshake, so a server with
   another name under the same CA never sees the device credential.
   One request takes at most 90 seconds in total, from connecting to the
-  finished answer, so a proxy or server answering very slowly fails the
-  request instead of holding it (and the lock around renewals) open.
+  finished answer and including the server's proof, so a proxy or server
+  answering very slowly fails the request instead of holding it (and the
+  lock around renewals) open.
 - Setup never offers the device credential, even when the phone is
   already enrolled: the server checks a client certificate in the TLS
   handshake, and an expired one would fail the handshake before the code
@@ -185,9 +237,11 @@ attestation, and only then uses the code up:
 
 | Answer to `device/simpleenroll` | The link |
 | --- | --- |
+| None: the server didn't prove itself | Not used up; can be tried again. The code wasn't sent. |
 | 401 (`bad_code`, `code_used`, `code_expired`) | Not valid; a new one is needed. |
 | 400, 413, 403 `attestation_refused`, 502 `attestation_status_unavailable` | Not used up; can be tried again. |
 | 403 `ml_dsa_key_required` | Not used up, but this phone or app couldn't make the required ML-DSA key (Android 17 QPR1 or later). A new link is needed once it can. |
+| 403 `pq_key_exchange_required` | Not used up; can be tried again. The connection used no ML-KEM. |
 | 403 `user_disabled`, 429 | Used up; a new one is needed. |
 | Other 5xx | May have been used up: try again, and a 401 then means it was. |
 
@@ -273,8 +327,9 @@ restarts, needs a network) does whatever is due:
     (and session cache). Right after storing the new credential the app
     closes the old client: its TLS sessions are invalidated and it
     refuses further requests.
-  - The app opens a new TLS socket for every request and sends
-    `Connection: close`, so no connection opened with the old certificate
+  - The app opens a new TLS socket for every request and closes it after
+    the answer. Only the request for the [server's proof](#server-proof)
+    shares the socket. So no connection opened with the old certificate
     stays open.
   - Should a request still come over a connection opened with a replaced
     credential, the server answers `401 credential_superseded` and leaves
@@ -329,15 +384,18 @@ restarts, needs a network) does whatever is due:
 
 What the app does with the server's refusals. The server names the reason
 in an `Enroll-Error` response header; without it, a 403 counts as a
-disabled device.
+disabled device. If the app has a fingerprint of the server's SLH-DSA key,
+this applies only to answers after the server's proof.
 
 | Answer | App |
 | --- | --- |
 | 401 | The server doesn't know the device credential, or none came with the request: stops; needs a new setup link. (A disabled device or a reused replaced credential gets 403, below; an expired credential fails the TLS handshake, so the app doesn't offer it.) |
 | 401 `credential_superseded` | The connection was opened with a replaced credential: reconnects with the current one and retries once; if that gets it again, retried later. |
+| (no valid server proof) | Sends nothing else and changes nothing. Retried soon, with backoff. |
 | 401 `bad_signature` | The `ML-DSA-Signature` was missing, malformed or wrong for this request and connection. The device isn't disabled; the daily check tries again, and if it persists the phone needs a new setup link (a bug or a lost key). |
 | 403 `ml_dsa_key_required` | The server requires an ML-DSA key and this credential has none: stops; needs a new setup link on a phone that can make one (Android 17 QPR1 or later). |
 | 400 `bad_ml_dsa_key` | At a renewal, the new key or its proof was refused. The current credential still works; the daily check tries again with another key. |
+| 403 `pq_key_exchange_required` | The TLS key exchange used no ML-KEM. This is about the connection, not the device, so nothing stops: the daily check tries again. |
 | (no request) | The device credential has expired: stops without contacting the server; needs a new setup link. |
 | 403 `device_disabled`, `credential_reuse` | The device is disabled: stops; needs a new setup link. |
 | 403 `user_disabled` | The account is disabled: stops background checks. "Check now" tries again, since the account can be enabled again: it asks for `wifi/profile` first, and counts the account as enabled once the server has answered an authenticated request past its account check, even if the rest of the check fails. That includes a renewed device credential (the server issued it) and a confirmation that retires the previous credential when the server has no profile. Until then, a check that fails before getting through schedules nothing, and the app says so: the background checks stay stopped until the user asks again. |
@@ -442,6 +500,9 @@ All met by eap-enroll-server:
   It accepts `SelfSigned` verified boot (such as GrapheneOS) only for OS
   keys it has pinned, and it can refuse a phone whose security patch
   level is older than a set age.
+- If it has an SLH-DSA key, it keeps a standby key too, and leaves at least
+  one Wi-Fi certificate lifetime between two rotations, so every phone
+  learns the new fingerprints in time.
 - Refusal answers name their reason in an `Enroll-Error` response header
   (`user_disabled`, `device_disabled`, `credential_reuse`,
   `attestation_refused`, ...), so the app can tell them apart.

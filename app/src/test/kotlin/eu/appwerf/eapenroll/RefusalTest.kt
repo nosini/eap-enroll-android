@@ -534,11 +534,11 @@ class RefusalTest {
         )) {
             server.requests.clear()
             server.answer = { answer }
-            assertEquals(answer.body, Enroller.Outcome.RETRY, enroller.maintain())
+            assertEquals(String(answer.body), Enroller.Outcome.RETRY, enroller.maintain())
             // Nothing requested before the profile is known.
-            assertEquals(answer.body, listOf("wifi/profile"), server.requests.map { it.path })
+            assertEquals(String(answer.body), listOf("wifi/profile"), server.requests.map { it.path })
             val state = store.load()!!
-            assertTrue(answer.body, state.lastErrorAt == now && state.lastError != null)
+            assertTrue(String(answer.body), state.lastErrorAt == now && state.lastError != null)
             store.save(state.copy(lastError = null, lastErrorAt = 0))
         }
         assertTrue(wifi.installs.isEmpty())

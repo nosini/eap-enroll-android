@@ -31,10 +31,17 @@ fun interface MlDsaSigner {
 /** A new ML-DSA key registered with a device credential: its chain and its signer. */
 class NewMlDsaKey(val chain: List<ByteArray>, val signer: MlDsaSigner)
 
-/** Exports the TLS keying material that binds a request signature to its connection. */
+/**
+ * The server didn't prove itself with an SLH-DSA key this phone has pinned.
+ * Whatever it answered came from an unknown server and means nothing for the
+ * enrollment, and nothing but the request for the proof was sent.
+ */
+class ServerProofException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/** Exports the TLS keying material that binds a signature to its connection. */
 fun interface TlsExporter {
-    /** The 32-byte exporter for the request signature label, once the handshake is done. */
-    fun export(socket: SSLSocket): ByteArray
+    /** The exporter value of [length] bytes for [label] and an empty context, once the handshake is done. */
+    fun export(socket: SSLSocket, label: String, length: Int): ByteArray
 }
 
 /** Refuses TLS session tickets on a freshly created socket, before its handshake. */
@@ -58,23 +65,23 @@ val AndroidSessionTicketRefuser = SessionTicketRefuser { socket ->
 }
 
 /** Exports the value with Android's `SSLSockets`, available from minSdk 31. */
-val AndroidTlsExporter = TlsExporter { socket ->
+val AndroidTlsExporter = TlsExporter { socket, label, length ->
     if (!android.net.ssl.SSLSockets.isSupportedSocket(socket)) {
         throw IOException("This TLS socket can't export keying material")
     }
-    val value = android.net.ssl.SSLSockets.exportKeyingMaterial(
-        socket,
-        RequestSignature.EXPORTER_LABEL,
-        ByteArray(0),
-        RequestSignature.EXPORTER_LENGTH,
-    ) ?: throw IOException("The TLS socket returned no exported keying material")
-    if (value.size != RequestSignature.EXPORTER_LENGTH) {
-        throw IOException("The TLS exporter returned ${value.size} bytes, not ${RequestSignature.EXPORTER_LENGTH}")
+    val value = android.net.ssl.SSLSockets.exportKeyingMaterial(socket, label, ByteArray(0), length)
+        ?: throw IOException("The TLS socket returned no exported keying material")
+    if (value.size != length) {
+        throw IOException("The TLS exporter returned ${value.size} bytes, not $length")
     }
     value
 }
 
-/** The message a request signature covers (the server's docs/protocol.md, "Signing a request"). */
+/**
+ * The version 1 message, which the device credential's keys sign (the
+ * server's docs/protocol.md, "Signing a request"). The server proof signs
+ * version 2, [SignedMessage].
+ */
 object RequestSignature {
     const val EXPORTER_LABEL = "EXPORTER-eap-enroll-request-signature"
     const val EXPORTER_LENGTH = 32
@@ -136,8 +143,12 @@ data class WifiProfile(
  *   own session cache may still happen within the client. Isolation
  *   between credentials comes from the per-client SSLContext: one client
  *   per credential, closed when the credential has been replaced.
- * - Every request uses a new connection and asks for `Connection: close`,
- *   so no connection stays open after its answer.
+ * - Every request uses a new connection, closed after its answer.
+ * - With [serverKeys], the server first has to prove itself on every
+ *   connection, with one of these SLH-DSA keys. Only then is the request
+ *   sent, on the same connection; until then every failure is a
+ *   [ServerProofException] or another [IOException], never an
+ *   [EstException].
  * - The credential is offered only on the requests that need it, never on
  *   `cacerts` or `device/simpleenroll`: the server checks a client
  *   certificate in the handshake, and an expired one would fail even the
@@ -149,7 +160,16 @@ class EstClient(
     private val credential: ClientCredential? = null,
     private val exporter: TlsExporter = AndroidTlsExporter,
     private val sessionTickets: SessionTicketRefuser = AndroidSessionTicketRefuser,
+    serverKeys: List<String> = emptyList(),
+    private val log: (String) -> Unit = {},
 ) : Closeable {
+    /**
+     * The SHA-256 fingerprints (hex) of the server's SLH-DSA keys. Empty: the
+     * TLS certificate alone proves the server. [wifiProfile] updates them.
+     */
+    var serverKeys: List<String> = serverKeys
+        private set
+
     private val serverUrl = SetupUri.normalizeServerUrl(serverUrl)
     private val anonymous: SSLContext = EstTls.context(caFingerprint, null)
     private val authenticated: SSLContext? = credential?.let { EstTls.context(caFingerprint, it) }
@@ -173,7 +193,7 @@ class EstClient(
         certificates(
             post(
                 "device/simpleenroll", PKCS10, encodeCsr(csr), bearer = code,
-                headers = attestationHeaders(attestation), withCredential = false, newMlDsa = mlDsa,
+                withCredential = false, newKeys = NewKeys(attestation, mlDsa),
             ),
         )
 
@@ -191,7 +211,7 @@ class EstClient(
         certificates(
             post(
                 "device/simplereenroll", PKCS10, encodeCsr(csr),
-                headers = attestationHeaders(attestation), newMlDsa = mlDsa,
+                newKeys = NewKeys(attestation, mlDsa),
             ),
         )
 
@@ -210,6 +230,9 @@ class EstClient(
     /**
      * The Wi-Fi network settings, or null if the server has none (404).
      * Throws [IllegalArgumentException] for a malformed profile.
+     *
+     * The answer also lists the server's SLH-DSA keys, which replace
+     * [serverKeys] if the server proved this connection with one of them.
      */
     fun wifiProfile(): WifiProfile? {
         val response = request("GET", "wifi/profile", null, null, null, allowNotFound = true)
@@ -245,21 +268,22 @@ class EstClient(
 
     private class Response(val status: Int, val contentType: String?, val body: ByteArray)
 
+    /** What an enrollment or renewal registers besides its CSR's key. */
+    private class NewKeys(attestation: List<ByteArray>?, val mlDsa: NewMlDsaKey?) {
+        val attestation: ByteArray? = attestation?.let(::concatenate)
+        val mlDsaChain: ByteArray? = mlDsa?.let { concatenate(it.chain) }
+    }
+
     private fun post(
         path: String,
         contentType: String,
         body: ByteArray,
         bearer: String? = null,
-        headers: Map<String, String> = emptyMap(),
         withCredential: Boolean = true,
-        newMlDsa: NewMlDsaKey? = null,
+        newKeys: NewKeys? = null,
     ): Response = request(
-        "POST", path, contentType, body, bearer,
-        headers = headers, withCredential = withCredential, newMlDsa = newMlDsa,
+        "POST", path, contentType, body, bearer, withCredential = withCredential, newKeys = newKeys,
     )!!
-
-    private fun attestationHeaders(chain: List<ByteArray>?): Map<String, String> =
-        chain?.let { mapOf("Key-Attestation" to attestationHeader(it)) } ?: emptyMap()
 
     private fun request(
         method: String,
@@ -268,43 +292,34 @@ class EstClient(
         body: ByteArray?,
         bearer: String?,
         allowNotFound: Boolean = false,
-        headers: Map<String, String> = emptyMap(),
         withCredential: Boolean = true,
-        newMlDsa: NewMlDsaKey? = null,
+        newKeys: NewKeys? = null,
     ): Response? {
         check(!closed) { "This client was closed; its credential may have been replaced" }
         val sockets = if (withCredential) authenticatedSockets ?: anonymousSockets else anonymousSockets
-        val signer = if (withCredential) credential?.mlDsa else null
-        val signedPath = "/.well-known/est/$path"
-        val response = EstHttp(serverUrl, sockets).request(
-            method, path, contentType, body, bearer, headers,
-        ) { socket ->
-            // The exporter only exists now, after the handshake. A request
-            // meant to use the credential must have presented its
+        val signedBy = if (withCredential) credential else null
+        val listsServerKeys = signedBy != null && path == "wifi/profile"
+        val response = EstHttp(serverUrl, sockets).connect { connection ->
+            val provenBy = if (serverKeys.isEmpty()) null else prove(connection, serverKeys)
+            if (!connection.reusable) {
+                throw ServerProofException("The server closed the connection after proving itself")
+            }
+            // A request meant to use the credential must have presented its
             // certificate: without local certificates the server never
             // asked for one, so fail here, before any signed or
             // authenticated header is built — also when there is nothing
             // to sign.
-            if (withCredential && credential != null && socket.session.localCertificates.isNullOrEmpty()) {
+            if (signedBy != null && connection.socket.session.localCertificates.isNullOrEmpty()) {
                 throw IOException("The server didn't ask for the client certificate")
             }
-            if (signer == null && newMlDsa == null) return@request emptyMap()
-            val message = RequestSignature.message(
-                exporter.export(socket),
-                socket.session.localCertificates?.firstOrNull()?.encoded,
-                body,
-                method,
-                signedPath,
-            )
-            val signed = LinkedHashMap<String, String>()
-            signer?.let {
-                signed["ML-DSA-Signature"] = Base64.getEncoder().encodeToString(it.sign(message))
+            val headers = signedHeaders(connection.socket, signedBy, newKeys, body, method, EST + path)
+            // The first keys are checked on this connection, after the answer.
+            val checksKeys = listsServerKeys && provenBy == null
+            connection.request(method, path, contentType, body, bearer, headers, last = !checksKeys).also {
+                if (listsServerKeys && it.status == HttpURLConnection.HTTP_OK) {
+                    updateServerKeys(connection, provenBy, it.body)
+                }
             }
-            newMlDsa?.let {
-                signed["ML-DSA-Key"] = attestationHeader(it.chain)
-                signed["ML-DSA-Key-Proof"] = Base64.getEncoder().encodeToString(it.signer.sign(message))
-            }
-            signed
         }
         if (response.status == HttpURLConnection.HTTP_NOT_FOUND && allowNotFound) {
             return null
@@ -316,14 +331,114 @@ class EstClient(
             // A zero or negative wait is no instruction; the app then
             // uses its own default.
             val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
-            val reason = response.header("Enroll-Error")?.trim()?.takeIf { reasonPattern.matches(it) }
-                ?.let { Untrusted.text(it) }
+            val reason = reason(response)
             val fallback = Untrusted.text(response.reason).ifEmpty { "error" }
             throw EstException(response.status, text.ifEmpty { fallback }, retryAfter, reason)
         }
         val responseBody = if (response.status == HttpURLConnection.HTTP_NO_CONTENT) ByteArray(0) else response.body
         return Response(response.status, response.contentType, responseBody)
     }
+
+    /**
+     * Has the server sign this connection with one of [accepted], and
+     * returns that key's fingerprint. The signature covers a value exported
+     * from the connection and the certificate the server presented in it, so
+     * neither a copied proof nor a forged certificate passes.
+     */
+    private fun prove(connection: EstHttp.Connection, accepted: List<String>): String {
+        val response = try {
+            connection.request("POST", PROOF, null, null, null, last = false)
+        } catch (e: IOException) {
+            throw ServerProofException("The server didn't answer the request to prove itself: ${e.message}", e)
+        }
+        if (response.status != HttpURLConnection.HTTP_OK) {
+            val reason = reason(response)?.let { " ($it)" }.orEmpty()
+            throw ServerProofException("The server didn't prove itself: HTTP ${response.status}$reason")
+        }
+        if (response.body.size != SlhDsa.PUBLIC_KEY_LENGTH + SlhDsa.SIGNATURE_LENGTH) {
+            throw ServerProofException("The server's proof has ${response.body.size} bytes")
+        }
+        val publicKey = response.body.copyOf(SlhDsa.PUBLIC_KEY_LENGTH)
+        val fingerprint = Hex.encode(MessageDigest.getInstance("SHA-256").digest(publicKey))
+        if (fingerprint !in accepted) {
+            throw ServerProofException("The server proved itself with an unknown key ($fingerprint)")
+        }
+        val purpose = SignedMessage.Purpose.SERVER
+        val message = SignedMessage.build(
+            purpose,
+            exporter.export(connection.socket, purpose.exporterLabel, SignedMessage.EXPORTER_LENGTH),
+            connection.socket.session.peerCertificates[0].encoded,
+            newKeys = null, body = null, method = "POST", path = EST + PROOF,
+        )
+        val signature = response.body.copyOfRange(SlhDsa.PUBLIC_KEY_LENGTH, response.body.size)
+        if (!SlhDsa.verify(publicKey, message, signature)) {
+            throw ServerProofException("The server's proof isn't valid for this connection")
+        }
+        return fingerprint
+    }
+
+    /**
+     * Takes over the server's keys from the profile in [body]. [provenBy] is
+     * the key that proved this connection. Without one (no key known yet),
+     * the server has to prove the connection now with a key from the list.
+     * That way a wrong list can't lock the phone out. Never fails: the
+     * profile is usable either way.
+     */
+    private fun updateServerKeys(connection: EstHttp.Connection, provenBy: String?, body: ByteArray) {
+        val listed = Profiles.serverKeys(body) ?: return
+        if (provenBy != null) {
+            if (provenBy !in listed) {
+                log("The server's key list doesn't have the key it uses; keeping the known keys")
+            } else if (listed != serverKeys) {
+                serverKeys = listed
+                log("The server's SLH-DSA keys changed: ${listed.joinToString()}")
+            }
+            return
+        }
+        try {
+            prove(connection, listed)
+        } catch (e: IOException) {
+            log("Not requiring server proofs yet: ${Errors.describe(e)}")
+            return
+        }
+        serverKeys = listed
+        log("The server proved itself; from now on every connection needs that. Its keys: ${listed.joinToString()}")
+    }
+
+    /**
+     * The signatures and new keys of a request, made after the handshake: they
+     * cover a value exported from the connection.
+     */
+    private fun signedHeaders(
+        socket: SSLSocket,
+        signedBy: ClientCredential?,
+        newKeys: NewKeys?,
+        body: ByteArray?,
+        method: String,
+        path: String,
+    ): Map<String, String> {
+        val message by lazy {
+            RequestSignature.message(
+                exporter.export(socket, RequestSignature.EXPORTER_LABEL, RequestSignature.EXPORTER_LENGTH),
+                socket.session.localCertificates?.firstOrNull()?.encoded, body, method, path,
+            )
+        }
+        val headers = LinkedHashMap<String, String>()
+        fun header(name: String, value: ByteArray) {
+            headers[name] = Base64.getEncoder().encodeToString(value)
+        }
+        signedBy?.mlDsa?.let { header("ML-DSA-Signature", it.sign(message)) }
+        newKeys?.attestation?.let { header("Key-Attestation", it) }
+        newKeys?.mlDsa?.let {
+            header("ML-DSA-Key", newKeys.mlDsaChain!!)
+            header("ML-DSA-Key-Proof", it.signer.sign(message))
+        }
+        return headers
+    }
+
+    /** The server's machine-readable reason for an error, if it has a well-formed one. */
+    private fun reason(response: EstHttp.Response): String? =
+        response.header("Enroll-Error")?.trim()?.takeIf { reasonPattern.matches(it) }?.let { Untrusted.text(it) }
 
     private fun certificates(response: Response): List<X509Certificate> {
         val type = response.contentType?.substringBefore(';')?.trim()?.lowercase()
@@ -333,19 +448,24 @@ class EstClient(
         return Pkcs7.fromEstBody(response.body)
     }
 
-
     private fun encodeCsr(der: ByteArray): ByteArray = Base64.getEncoder().encode(der)
 
     companion object {
         private const val PKCS10 = "application/pkcs10"
         private val reasonPattern = Regex("[a-z0-9_]{1,64}")
 
+        private const val EST = "/.well-known/est/"
+        private const val PROOF = "server/proof"
+
         /** The `Key-Attestation` header: standard base64, one line, of the concatenated DER certificates. */
-        fun attestationHeader(chain: List<ByteArray>): String {
+        fun attestationHeader(chain: List<ByteArray>): String =
+            Base64.getEncoder().encodeToString(concatenate(chain))
+
+        private fun concatenate(chain: List<ByteArray>): ByteArray {
             require(chain.isNotEmpty()) { "Empty attestation chain" }
             val all = ByteArrayOutputStream()
             chain.forEach { all.write(it) }
-            return Base64.getEncoder().encodeToString(all.toByteArray())
+            return all.toByteArray()
         }
     }
 }

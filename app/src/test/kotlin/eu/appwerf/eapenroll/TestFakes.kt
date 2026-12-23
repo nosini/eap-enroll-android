@@ -284,7 +284,10 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
         /** The client's port: the same for requests on one connection. */
         val clientPort: Int,
     )
-    class Answer(val status: Int, val body: String = "", val headers: Map<String, String> = emptyMap())
+    class Answer(val status: Int, val body: ByteArray, val headers: Map<String, String> = emptyMap()) {
+        constructor(status: Int, body: String = "", headers: Map<String, String> = emptyMap()) :
+            this(status, body.toByteArray(), headers)
+    }
 
     companion object {
         /** A certificate from [issuer] for the key in the request's CSR, as the server sends it. */
@@ -326,6 +329,10 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
 
     /** The CA whose client certificates the server accepts: device credentials come from it. */
     val deviceCa: TestPki.Issuer = TestPki.root("Fake Device CA")
+
+    /** The certificate the server presents. */
+    lateinit var serverCertificate: X509Certificate
+        private set
     val requests: MutableList<Request> = Collections.synchronizedList(ArrayList())
 
     /** Client certificates received in handshakes, whether or not a request followed. */
@@ -351,6 +358,7 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
     private val server: HttpsServer = HttpsServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
         val keys = TestPki.keyPair()
         val leaf = TestPki.leaf(ca, hostName, keys, serverAuth = true)
+        serverCertificate = leaf
         val password = CharArray(0)
         val store = KeyStore.getInstance("PKCS12").apply {
             load(null)
@@ -385,7 +393,7 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
             if (!exchange.responseHeaders.containsKey("Content-Type")) {
                 exchange.responseHeaders.add("Content-Type", "text/plain; charset=utf-8")
             }
-            val body = reply.body.toByteArray()
+            val body = reply.body
             exchange.sendResponseHeaders(reply.status, if (body.isEmpty()) -1 else body.size.toLong())
             if (body.isNotEmpty()) exchange.responseBody.use { it.write(body) }
             exchange.close()

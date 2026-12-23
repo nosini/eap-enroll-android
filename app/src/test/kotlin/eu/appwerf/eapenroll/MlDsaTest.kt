@@ -28,7 +28,7 @@ class MlDsaTest {
     private val enroller = Enroller(
         keys, wifi, store, log = { println("ml-dsa test: $it") }, clock = { now },
         mlDsaKeys = mlDsa, osBuild = { build },
-        exporter = TlsExporter { exporterValue.copyOf() },
+        exporter = TlsExporter { _, _, _ -> exporterValue.copyOf() },
         sessionTickets = NoSessionTicketRefuser,
     )
     private val wifiCa = TestPki.root("Wi-Fi CA")

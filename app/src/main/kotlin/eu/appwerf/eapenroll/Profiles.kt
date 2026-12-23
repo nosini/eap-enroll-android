@@ -58,6 +58,25 @@ object Profiles {
         return WifiProfile(ssid, domain, certs, curves)
     }
 
+    private val fingerprint = Regex("[0-9a-f]{64}")
+
+    /**
+     * The fingerprints of the service's SLH-DSA keys in a `wifi/profile`
+     * answer, or null if the list is absent, empty or malformed: none of
+     * these changes what the app has pinned, nor makes the profile invalid.
+     */
+    fun serverKeys(body: ByteArray): List<String>? {
+        val array = try {
+            JSONObject(String(body, Charsets.UTF_8)).opt("server_slh_dsa_keys") as? JSONArray
+        } catch (e: JSONException) {
+            null
+        } ?: return null
+        val keys = (0 until array.length()).map { index ->
+            (array.opt(index) as? String)?.takeIf(fingerprint::matches) ?: return null
+        }
+        return keys.distinct().ifEmpty { null }
+    }
+
     private fun JSONObject.string(name: String): String =
         opt(name) as? String ?: throw IllegalArgumentException("Wi-Fi profile: $name is missing or not a string")
 

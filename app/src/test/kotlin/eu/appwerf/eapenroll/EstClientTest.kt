@@ -22,6 +22,7 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -139,6 +140,36 @@ class EstHttpTest {
                 connection.write(answer(json, headers))
             }.use { server ->
                 assertEquals(headers, profile, EstClient(server.url, server.caFingerprint, sessionTickets = NoSessionTicketRefuser).wifiProfile())
+            }
+        }
+    }
+
+    @Test
+    fun severalRequestsOnOneConnection() {
+        FakeEstServer().use { server ->
+            var close = false
+            server.answer = {
+                FakeEstServer.Answer(200, it.path, if (close) mapOf("Connection" to "close") else emptyMap())
+            }
+            val context = EstTls.context(server.caFingerprint, null)
+            val http = EstHttp(server.url, EstTls.socketFactory(context, NoSessionTicketRefuser))
+            http.connect<Unit> { connection ->
+                val first = connection.request("POST", "first", null, null, null, last = false)
+                assertEquals("first", String(first.body))
+                assertTrue(connection.reusable)
+                val second = connection.request("GET", "second", null, null, null)
+                assertEquals("second", String(second.body))
+                // The client asked to close it, so it never reconnects.
+                assertThrows(IOException::class.java) { connection.request("GET", "third", null, null, null) }
+            }
+            assertEquals(listOf("first", "second"), server.requests.map { it.path })
+            assertEquals(1, server.requests.map { it.clientPort }.distinct().size)
+
+            // The server closes it.
+            close = true
+            http.connect<Unit> { connection ->
+                connection.request("POST", "first", null, null, null, last = false)
+                assertFalse(connection.reusable)
             }
         }
     }

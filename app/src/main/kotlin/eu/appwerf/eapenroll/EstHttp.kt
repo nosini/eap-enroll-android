@@ -21,14 +21,16 @@ import javax.net.ssl.SSLSocketFactory
  * A small HTTP/1.1 client over a TLS socket it opens itself, for the EST
  * endpoints. Opening the socket here rather than through a URL connection
  * lets the caller add headers after the handshake, before the request is
- * written: an ML-DSA request signature covers a TLS exporter value, which
- * only exists once the handshake has finished.
+ * written: a request signature covers a TLS exporter value, which only
+ * exists once the handshake has finished. It also lets the caller send a
+ * request only after an earlier one on the same connection was answered
+ * well, as the server proof needs.
  */
 internal class EstHttp(
     private val serverUrl: String,
     private val socketFactory: SSLSocketFactory,
     private val resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-    /** The total time one request may take, from connecting to the finished answer. */
+    /** The total time one connection may take, from connecting to the last finished answer. */
     private val deadlineMs: Long = DEFAULT_DEADLINE_MS,
     /** A monotonic millisecond clock, injectable for tests. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -38,6 +40,8 @@ internal class EstHttp(
         val reason: String,
         private val headers: Map<String, String>,
         val body: ByteArray,
+        /** Whether the answer was read to its end and the server keeps the connection open. */
+        internal val persistent: Boolean,
     ) {
         fun header(name: String): String? = headers[name.lowercase()]
 
@@ -56,7 +60,15 @@ internal class EstHttp(
         bearer: String?,
         headers: Map<String, String> = emptyMap(),
         afterHandshake: (SSLSocket) -> Map<String, String> = { emptyMap() },
-    ): Response {
+    ): Response = connect { connection ->
+        connection.request(method, path, contentType, body, bearer, headers + afterHandshake(connection.socket))
+    }
+
+    /**
+     * Opens a new connection for [use] and closes it afterwards. All of it,
+     * from connecting to the last answer, has to finish within the deadline.
+     */
+    fun <T> connect(use: (Connection) -> T): T {
         val uri = URI(serverUrl)
         val host = uri.host ?: throw IOException("The server URL has no host")
         val bareHost = host.removeSurrounding("[", "]")
@@ -68,9 +80,12 @@ internal class EstHttp(
         // and anything else still blocked.
         val watchdog = WATCHDOG.schedule({ deadline.expire() }, deadlineMs, TimeUnit.MILLISECONDS)
         try {
-            return requestWithin(
-                deadline, method, path, contentType, body, bearer, headers, afterHandshake, uri, host, bareHost, port,
-            )
+            val socket = openTls(bareHost, port, uri, deadline)
+            try {
+                return use(Connection(socket, authority(host, port), deadline))
+            } finally {
+                runCatching { socket.close() }
+            }
         } catch (e: IOException) {
             if (deadline.expired) {
                 val timeout = SocketTimeoutException("The server took too long to answer")
@@ -83,29 +98,40 @@ internal class EstHttp(
         }
     }
 
-    private fun requestWithin(
-        deadline: Deadline,
-        method: String,
-        path: String,
-        contentType: String?,
-        body: ByteArray?,
-        bearer: String?,
-        headers: Map<String, String>,
-        afterHandshake: (SSLSocket) -> Map<String, String>,
-        uri: URI,
-        host: String,
-        bareHost: String,
-        port: Int,
-    ): Response {
-        val socket = openTls(bareHost, port, uri, deadline)
-        try {
+    /**
+     * An open TLS connection. It never reconnects: once the server has
+     * closed it, or said it will, further requests fail.
+     */
+    inner class Connection internal constructor(
+        val socket: SSLSocket,
+        private val authority: String,
+        private val deadline: Deadline,
+    ) {
+        private val input = BufferedInputStream(DeadlineInputStream(socket.inputStream, socket, deadline))
+
+        /** Whether another request can be sent on this connection. */
+        var reusable = true
+            private set
+
+        /** [last]: asks the server to close the connection after its answer. */
+        fun request(
+            method: String,
+            path: String,
+            contentType: String?,
+            body: ByteArray?,
+            bearer: String?,
+            headers: Map<String, String> = emptyMap(),
+            last: Boolean = true,
+        ): Response {
+            if (!reusable) throw IOException("The server closed the connection")
+            // Until this request has been answered in full.
+            reusable = false
             val requestHeaders = LinkedHashMap<String, String>()
-            requestHeaders["Host"] = authority(host, port)
+            requestHeaders["Host"] = authority
             requestHeaders["Accept"] = "*/*"
-            requestHeaders["Connection"] = "close"
+            if (last) requestHeaders["Connection"] = "close"
             bearer?.let { requestHeaders["Authorization"] = "Bearer $it" }
             requestHeaders.putAll(headers)
-            requestHeaders.putAll(afterHandshake(socket))
             if (body != null) {
                 contentType?.let { requestHeaders["Content-Type"] = it }
                 requestHeaders["Content-Length"] = body.size.toString()
@@ -132,10 +158,7 @@ internal class EstHttp(
                 write(out.toByteArray())
                 flush()
             }
-            val input = BufferedInputStream(DeadlineInputStream(socket.inputStream, socket, deadline))
-            return readResponse(input, method)
-        } finally {
-            runCatching { socket.close() }
+            return readResponse(input, method).also { reusable = !last && it.persistent }
         }
     }
 
@@ -254,11 +277,13 @@ internal class EstHttp(
         var status: Int
         var reason: String
         var responseHeaders: Map<String, String>
+        var http11: Boolean
         var interim = 0
         while (true) {
             val statusLine = readLine(input, MAX_LINE)
             status = parseStatus(statusLine) ?: throw IOException("Bad HTTP status line: ${Untrusted.text(statusLine)}")
             reason = statusLine.substringAfter(' ', "").substringAfter(' ', "")
+            http11 = statusLine.startsWith("HTTP/1.1 ")
             responseHeaders = readHeaders(input)
             // 1xx are interim, except 101: the real answer follows.
             if (status == 101) throw IOException("Unexpected 101 Switching Protocols")
@@ -266,8 +291,10 @@ internal class EstHttp(
             if (++interim > 10) throw IOException("Too many interim HTTP responses")
         }
 
+        val keepsOpen = http11 && responseHeaders["connection"].orEmpty().split(',')
+            .none { it.trim().equals("close", ignoreCase = true) }
         if (method == "HEAD" || status == 204 || status == 304) {
-            return Response(status, reason, responseHeaders, ByteArray(0))
+            return Response(status, reason, responseHeaders, ByteArray(0), keepsOpen)
         }
         // Only chunked transfer coding is understood, on its own: gzip
         // (alone or combined with chunked) is refused rather than read
@@ -282,14 +309,18 @@ internal class EstHttp(
             transferEncoding.equals("chunked", ignoreCase = true) -> ChunkedInputStream(input)
             else -> throw IOException("Unsupported Transfer-Encoding: ${Untrusted.text(transferEncoding)}")
         }
-        val body = if (status in 200..299) {
+        val success = status in 200..299
+        val body = if (success) {
             Streams.readLimited(bodyInput, MAX_RESPONSE, "The response")
         } else {
             // Only the first line is used; a large error page mustn't hide
             // the status and the headers.
             Streams.readPrefix(bodyInput, MAX_ERROR_TEXT)
         }
-        return Response(status, reason, responseHeaders, body)
+        // Without a length the body ends with the connection, and an error's
+        // body may not have been read to its end.
+        val delimited = transferEncoding != null || responseHeaders["content-length"] != null
+        return Response(status, reason, responseHeaders, body, keepsOpen && success && delimited)
     }
 
     private fun readHeaders(input: InputStream): Map<String, String> {
@@ -305,8 +336,8 @@ internal class EstHttp(
             val name = line.substring(0, colon).trim().lowercase()
             val value = line.substring(colon + 1).trim()
             // Header names are case-insensitive. Content-Length must agree
-            // with itself; Transfer-Encoding lines are combined. Other
-            // headers keep the first value.
+            // with itself; Transfer-Encoding and Connection lines are
+            // combined. Other headers keep the first value.
             when (name) {
                 "content-length" -> {
                     // Digits only: toLongOrNull also accepts a sign.
@@ -321,7 +352,7 @@ internal class EstHttp(
                     }
                     headers[name] = length.toString()
                 }
-                "transfer-encoding" -> {
+                "transfer-encoding", "connection" -> {
                     headers[name] = headers[name]?.let { "$it, $value" } ?: value
                 }
                 else -> headers.putIfAbsent(name, value)
@@ -352,13 +383,13 @@ internal class EstHttp(
     }
 
     /**
-     * The total time one request may take: connecting (directly or through
-     * a proxy), the handshake, writing, and reading the whole answer. The
+     * The total time one connection may take: connecting (directly or through
+     * a proxy), the handshake, writing, and reading the whole answers. The
      * per-read limit stays [TIMEOUT_MS]; each blocking step gets at most
      * what is left of the total, so a peer answering one byte at a time
      * under the per-read limit still runs out of time.
      */
-    private class Deadline(private val limitMs: Long, clock: () -> Long) {
+    internal class Deadline(private val limitMs: Long, clock: () -> Long) {
         private val clock: () -> Long = clock
         private val endMs = clock() + limitMs
 

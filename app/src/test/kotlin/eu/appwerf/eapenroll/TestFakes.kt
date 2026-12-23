@@ -281,6 +281,8 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
         val headers: Map<String, String>,
         val clientCertificate: X509Certificate?,
         val body: ByteArray,
+        /** The client's port: the same for requests on one connection. */
+        val clientPort: Int,
     )
     class Answer(val status: Int, val body: String = "", val headers: Map<String, String> = emptyMap())
 
@@ -374,6 +376,7 @@ class FakeEstServer(hostName: String = "localhost") : AutoCloseable {
                 exchange.requestHeaders.mapKeys { it.key.lowercase() }.mapValues { it.value.first() },
                 runCatching { (exchange as HttpsExchange).sslSession.peerCertificates[0] as X509Certificate }.getOrNull(),
                 exchange.requestBody.readBytes(),
+                exchange.remoteAddress.port,
             )
             requests += request
             verifyMlDsa(request)

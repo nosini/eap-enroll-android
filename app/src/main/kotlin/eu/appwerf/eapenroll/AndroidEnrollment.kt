@@ -537,6 +537,9 @@ object NetworkPrefs {
 object Enrollment {
     const val TAG = "EapEnroll"
 
+    fun slhDsaKeys(context: Context, log: (String) -> Unit = {}): SlhDsaKeys =
+        WrappedSlhDsaKeys(File(context.noBackupFilesDir, "slh-dsa"), AndroidWrappingKeys(), log)
+
     /**
      * [log] gets the enroller's messages; by default they also go to the
      * in-app activity log, which users can send in for bug reports.
@@ -554,7 +557,7 @@ object Enrollment {
             bootCount = { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0) },
             wifiKeys = KeyChainWifiKeys(app, both),
             mlDsaKeys = AndroidMlDsaKeys(both),
-            slhDsaKeys = WrappedSlhDsaKeys(File(app.noBackupFilesDir, "slh-dsa"), AndroidWrappingKeys(), both),
+            slhDsaKeys = slhDsaKeys(app, both),
             osBuild = { Build.FINGERPRINT },
         )
     }

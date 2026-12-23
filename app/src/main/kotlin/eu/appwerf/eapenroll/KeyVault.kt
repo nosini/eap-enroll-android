@@ -130,33 +130,13 @@ class KeyVault(context: Context) {
             .forEach { store.deleteEntry(it) }
     }
 
-    /** StrongBox if it works, otherwise the TEE: StrongBox can fail for other reasons than being absent. */
-    private fun newWrapKey(alias: String): SecretKey = try {
-        generateWrapKey(alias, strongBox = true).also { lastWrapKeyInStrongBox = true }
-    } catch (e: Exception) {
-        if (e !is GeneralSecurityException && e !is ProviderException) throw e
-        runCatching { keyStore().deleteEntry(alias) }
-        generateWrapKey(alias, strongBox = false).also { lastWrapKeyInStrongBox = false }
-    }
-
-    private fun generateWrapKey(alias: String, strongBox: Boolean): SecretKey {
-        val spec = KeyGenParameterSpec.Builder(
-            alias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setKeySize(256)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setIsStrongBoxBacked(strongBox)
-            // KeyVault is used only interactively by manual setup (no
-            // background code uses it), so a new wrapping key may require an
-            // unlocked device. Existing wrap keys keep their spec until the
-            // stored key is regenerated.
-            .setUnlockedDeviceRequired(true)
-            .build()
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        generator.init(spec)
-        return generator.generateKey()
+    // KeyVault is used only interactively by manual setup (no background
+    // code uses it), so a new wrapping key may require an unlocked device.
+    // Existing wrap keys keep their spec until the stored key is regenerated.
+    private fun newWrapKey(alias: String): SecretKey {
+        val (key, strongBox) = KeystoreAes.generate(alias, unlockedDeviceRequired = true)
+        lastWrapKeyInStrongBox = strongBox
+        return key
     }
 
     private fun writeAtomically(file: File, data: ByteArray) {
@@ -173,7 +153,40 @@ class KeyVault(context: Context) {
     }
 }
 
-/** What [KeyVault] stores about one key, in one file. */
+/** AES-256-GCM keys in the Android Keystore that encrypt software keys at rest. */
+internal object KeystoreAes {
+    /**
+     * A new key, and whether it's in StrongBox: that if it works, otherwise
+     * the TEE. StrongBox can fail for other reasons than being absent.
+     */
+    fun generate(alias: String, unlockedDeviceRequired: Boolean): Pair<SecretKey, Boolean> = try {
+        generate(alias, unlockedDeviceRequired, strongBox = true) to true
+    } catch (e: Exception) {
+        if (e !is GeneralSecurityException && e !is ProviderException) throw e
+        runCatching { KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(alias) }
+        generate(alias, unlockedDeviceRequired, strongBox = false) to false
+    }
+
+    private fun generate(alias: String, unlockedDeviceRequired: Boolean, strongBox: Boolean): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setKeySize(256)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setIsStrongBoxBacked(strongBox)
+            .setUnlockedDeviceRequired(unlockedDeviceRequired)
+            .build()
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+}
+
+/** What [KeyVault] and [WrappedSlhDsaKeys] store about one key, in one file. */
 class StoredKey(val alias: String, val iv: ByteArray, val ciphertext: ByteArray, val publicKey: ByteArray) {
     fun encode(): ByteArray {
         val out = ByteArrayOutputStream()

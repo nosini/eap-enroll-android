@@ -15,6 +15,7 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.util.Log
+import java.io.File
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -27,6 +28,10 @@ import java.security.Signature
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 
 /**
@@ -303,9 +308,56 @@ class AndroidMlDsaKeys(private val log: (String) -> Unit = {}) : MlDsaKeys {
     }
 }
 
+/**
+ * The Keystore keys that encrypt the SLH-DSA keys at rest. They work while
+ * the device is locked: renewals run in the background.
+ */
+class AndroidWrappingKeys : WrappingKeys {
+    override fun create(alias: String) {
+        KeystoreAes.generate(alias, unlockedDeviceRequired = false)
+    }
+
+    override fun exists(alias: String): Boolean = keyStore().containsAlias(alias)
+
+    override fun encrypt(alias: String, plaintext: ByteArray): WrappingKeys.Encrypted {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key(alias))
+        return WrappingKeys.Encrypted(cipher.iv, cipher.doFinal(plaintext))
+    }
+
+    override fun decrypt(alias: String, encrypted: WrappingKeys.Encrypted): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(alias), GCMParameterSpec(128, encrypted.iv))
+        return cipher.doFinal(encrypted.ciphertext)
+    }
+
+    override fun delete(alias: String) = keyStore().deleteEntry(alias)
+
+    override fun aliases(): List<String> = keyStore().aliases().toList()
+
+    /** Where the key lives: StrongBox or TEE. */
+    fun describe(alias: String): String {
+        val key = key(alias)
+        val info = SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE)
+            .getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        return securityLevel(info)
+    }
+
+    private fun key(alias: String): SecretKey =
+        keyStore().getKey(alias, null) as? SecretKey ?: throw MissingDeviceKeyException(alias)
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+
+    private companion object {
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+    }
+}
+
 /** Where [key] lives: StrongBox, TEE or software; throws if the KeyInfo can't be read. */
-private fun keySecurityLevel(key: PrivateKey): String {
-    val info = KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE).getKeySpec(key, KeyInfo::class.java)
+private fun keySecurityLevel(key: PrivateKey): String =
+    securityLevel(KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE).getKeySpec(key, KeyInfo::class.java))
+
+private fun securityLevel(info: KeyInfo): String {
     return when (info.securityLevel) {
         KeyProperties.SECURITY_LEVEL_STRONGBOX -> "StrongBox"
         KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "TEE"
@@ -502,6 +554,7 @@ object Enrollment {
             bootCount = { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, 0) },
             wifiKeys = KeyChainWifiKeys(app, both),
             mlDsaKeys = AndroidMlDsaKeys(both),
+            slhDsaKeys = WrappedSlhDsaKeys(File(app.noBackupFilesDir, "slh-dsa"), AndroidWrappingKeys(), both),
             osBuild = { Build.FINGERPRINT },
         )
     }

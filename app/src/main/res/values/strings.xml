@@ -96,6 +96,9 @@
     <string name="detail_device_cert">Enrollment credential</string>
     <string name="detail_ml_dsa_key">ML-DSA key</string>
     <string name="ml_dsa_key_none">none</string>
+    <string name="detail_slh_dsa_key">SLH-DSA key</string>
+    <string name="slh_dsa_key_none">none</string>
+    <string name="slh_dsa_key_value">software, encrypted with a %1$s key</string>
     <string name="detail_server_proof">Server proof</string>
     <string name="server_proof_required">TLS certificate and SLH-DSA</string>
     <string name="server_proof_none">TLS certificate only</string>

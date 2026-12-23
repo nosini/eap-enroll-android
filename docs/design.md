@@ -126,7 +126,8 @@ handling. In summary:
    key attestation, and uses its
    device certificate for mutual TLS to the enrollment server only. RADIUS
    never trusts it. Each device credential also has an ML-DSA-87 key that
-   signs every authenticated request.
+   signs every authenticated request, and an SLH-DSA key if the server has
+   one itself.
 3. **Renewal**: a daily JobScheduler job starts renewing at 2/3 of each
    certificate's lifetime. Every Wi-Fi renewal generates a new key: a
    software key can't be reused after Wi-Fi imports it, and the KeyChain
@@ -165,9 +166,9 @@ The app uses a small HTTP/1.1 client over an `SSLSocket` it opens itself
 (`EstHttp`), not `HttpsURLConnection` or the platform's pooled client.
 Headers must be final before `HttpsURLConnection` connects, but the
 exporter exists only after the handshake and the signature must be written
-after it. The client still opens one connection per request and asks for
-`Connection: close`, so no connection from an old credential can be
-reused. Proxy handling is explicit: `ProxySelector` is asked for the
+after it. The client still opens one connection per request and closes it
+after the answer, so no connection from an old credential can be reused.
+Proxy handling is explicit: `ProxySelector` is asked for the
 server URI, an HTTP proxy gets a `CONNECT` tunnel, a SOCKS proxy gets a
 SOCKS connection (the proxy resolves the target host), and a direct or no
 proxy connects directly.
@@ -176,6 +177,45 @@ The JVM unit tests can't export TLS keying material, so they inject a fixed
 exporter and a fake ML-DSA implementation and check the message layout,
 headers and server-side proof. The real binding to a TLS connection and
 the Keystore algorithm are covered by testing on a phone.
+
+## SLH-DSA and the server proof
+
+ECDSA falls to a quantum computer, and ML-DSA would fall to a break of
+structured lattices. SLH-DSA-SHA2-256f depends only on SHA-2, so with all
+three a request stays authenticated as long as one of them holds. The app
+follows these decisions:
+
+- **The server proves itself first.** Without a proof, TLS alone would
+  decide which server gets the setup code, and its certificates are ECDSA.
+  The proof signs a value exported from the connection and the certificate
+  the server presented, so it can't be relayed through another connection.
+- **One proof per connection, not signed answers.** After the proof, TLS
+  protects the rest of the connection. This only holds on the same socket,
+  so `EstHttp` never reconnects between proof and request. The app closes
+  the socket after the request anyway.
+- **An unproven answer changes nothing.** Otherwise a forged
+  `device_disabled` would stop a phone until its next setup.
+- **Two server keys.** Phones store the fingerprints of the active and the
+  standby key, whose private part can stay offline. A leaked active key can
+  then be replaced without setting up every phone again.
+- **A software key on the phone.** No Android Keystore has SLH-DSA. Someone
+  who takes over the app while it runs could copy this key, but not the
+  EC and ML-DSA keys, which stay in hardware. The SLH-DSA key doesn't
+  replace them; it covers the case that their mathematics fails.
+- **256f, in Kotlin.** The app has no dependencies, and its own
+  implementation makes a signature in about 0.2 s on a Pixel 10 Pro XL in
+  use, and in about 2.5 s while it's locked, when Android gives background
+  work little CPU time. A renewal makes two. The smaller 256s signatures
+  (30 KB instead of 50 KB) take about nine times as long.
+- **No code-based key exchange.** The BSI advised in September 2026 against
+  Classic McEliece in new developments, after new key recovery estimates,
+  and HQC has no final standard yet. The key exchange is the
+  platform's hybrid with ML-KEM; the server can refuse connections
+  without it.
+
+The JVM tests check the messages against the server's test vectors and run
+the whole exchange with real SLH-DSA keys on both ends, but with a fixed
+exporter value, as for ML-DSA.
 
 ## Server side
 
@@ -203,7 +243,11 @@ CA.
   credential gets its own client and SSLContext, closed on renewal, which
   is what isolates credentials from each other.
 - The app holds no CA/OpenBao credentials and no long-lived secrets other
-  than its hardware-backed device and ML-DSA keys.
+  than its hardware-backed device and ML-DSA keys, and SLH-DSA keys
+  encrypted under a hardware-backed key.
+- If the enrollment server has an SLH-DSA key the app knows, nothing but
+  the request for its proof is sent before the proof has been checked, and
+  no earlier answer changes the enrollment.
 - The enrollment server and Wi-Fi are separate trust domains: RADIUS never
   trusts the device credential, and a Wi-Fi certificate cannot enroll a
   new device.

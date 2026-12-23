@@ -39,6 +39,10 @@ what the app does with them. For automated client-server tests, see
    Android Keystore (TEE; StrongBox has no ML-DSA) and never exported. It
    signs every request made with the credential, binds the signature to
    the TLS connection, and is deleted with its credential.
+4. **SLH-DSA key**: one SLH-DSA-SHA2-256f key per device credential, if the
+   server has an SLH-DSA key itself. It signs the same requests. It is a
+   software key, stored encrypted with a Keystore key, and is deleted with
+   its credential.
 
 The app also stores the fingerprints of the server's SLH-DSA keys, if it
 has any (see [Server proof](#server-proof)).
@@ -75,16 +79,19 @@ makes another key type gets `MlDsaUnavailableException` instead.
 - Every request made with a credential that has a key carries
   `ML-DSA-Signature`, including `wifi/profile`, `wifi/simpleenroll`,
   `wifi/confirm` and `device/simplereenroll`.
-- A signature is pure ML-DSA-87 with an empty context over: the ASCII
+- For a credential without an SLH-DSA key, a signature is pure ML-DSA-87
+  with an empty context over: the ASCII
   `eap-enroll request signature v1` and a zero byte, 32 bytes from the TLS
   exporter with label `EXPORTER-eap-enroll-request-signature`, SHA-256 of
   the client certificate presented in the handshake (32 zero bytes for
-  setup), SHA-256 of the body exactly as sent, then `METHOD /path`.
+  setup), SHA-256 of the body exactly as sent, then `METHOD /path`. With an
+  SLH-DSA key it signs [another message](#slh-dsa-keys).
 - The app opens its own TLS socket for each request, so the exporter can
   be read after the handshake and the signature added before the request
   is written. This is why it doesn't use `HttpsURLConnection`.
 - On a renewal, `ML-DSA-Signature` is made with the old credential's key
-  and `ML-DSA-Key-Proof` with the new key, over the same message. The new
+  and `ML-DSA-Key-Proof` with the new key; without SLH-DSA keys, both over
+  the same message. The new
   credential is used only with its new key; the old key is deleted with
   the old credential once the server has seen the new one.
 - A credential without a key is renewed early to add one, before a server
@@ -114,9 +121,8 @@ for requests without a credential:
 
 1. After the TLS handshake the app sends `POST server/proof` without a
    body. The answer has the server's public key and a signature over the
-   version 2 message (`SignedMessage.kt`) with the purpose `server`. It
-   covers a value exported from this connection and the certificate the
-   server presented.
+   version 2 message below, with the purpose `server`: it covers a value
+   exported from this connection and the certificate the server presented.
 2. The app checks that it knows the key and that the signature is valid.
 3. Only then does it send the request, on the same connection. The app never
    reconnects in between: if the server closes the connection or announces
@@ -149,6 +155,39 @@ Where the fingerprints come from:
 
 A phone that misses two rotations, or whose server lost its keys, needs a
 new setup link.
+
+### SLH-DSA keys
+
+A device credential gets an SLH-DSA-SHA2-256f key of its own if the app has
+a fingerprint of the server's key. A server without a key is never sent
+one.
+
+- The app implements SLH-DSA itself (`SlhDsa.kt`), since neither the
+  Keystore nor Android's crypto provider has it. Signatures are pure SLH-DSA
+  with an empty context, and hedged: made with fresh randomness. The app
+  checks each one before it is sent.
+- The private key is stored encrypted (AES-256-GCM) in the app's no-backup
+  directory, under a Keystore key made for that credential, in StrongBox if
+  possible and otherwise in the TEE. The app decrypts it for each signature
+  and overwrites the copy afterwards. The wrapping key doesn't require an
+  unlocked phone, since renewals run in the background.
+- `device/simpleenroll` and `device/simplereenroll` carry the new key in
+  `SLH-DSA-Key` (the 64-byte public key) and its proof in
+  `SLH-DSA-Key-Proof`. Requests with a credential that has a key carry
+  `SLH-DSA-Signature`, besides `ML-DSA-Signature`. All are standard base64.
+- With SLH-DSA, all keys sign the version 2 message (`SignedMessage.kt`):
+  the ASCII `eap-enroll signature v2` and a zero byte, the purpose
+  (`request`, `new-key` or `server`) padded to 16 bytes, 64 bytes from the
+  TLS exporter, SHA-512 of the signer's TLS certificate, SHA-512 of the new
+  keys in the request, SHA-512 of the body, then `METHOD /path`. The
+  exporter label is `EXPORTER-eap-enroll-signature-v2`, or
+  `EXPORTER-eap-enroll-server-proof` for the server.
+- The current credential's keys sign version 2 if that credential has an
+  SLH-DSA key, and new keys sign it if the request registers one. When a
+  credential gets its first SLH-DSA key, the old ML-DSA key therefore still
+  signs version 1, and the new keys version 2.
+- The status screen shows the key as `software, encrypted with a StrongBox
+  key` (or `TEE`), or `none`.
 
 ### Key attestation
 
@@ -222,9 +261,10 @@ eapenroll://setup?ca=<SHA-256 hex>&code=<one-time code>&slh=<SHA-256 hex>&url=ht
 
 Then the app:
 
-1. generates the device key (with an attestation for the code) and, when
-   the phone can, an ML-DSA key with the same challenge, then sends a CSR
-   and the new ML-DSA key and proof with the code (`device/simpleenroll`);
+1. generates the device key (with an attestation for the code), when the
+   phone can an ML-DSA key with the same challenge, and for a link with
+   `slh` an SLH-DSA key, then sends a CSR and the new keys and their proofs
+   with the code (`device/simpleenroll`);
 2. fetches the Wi-Fi profile (`wifi/profile`: SSID, RADIUS server name, CA
    certificates and the accepted Wi-Fi key curves), so no network settings
    have to be typed in;
@@ -241,6 +281,7 @@ attestation, and only then uses the code up:
 | 401 (`bad_code`, `code_used`, `code_expired`) | Not valid; a new one is needed. |
 | 400, 413, 403 `attestation_refused`, 502 `attestation_status_unavailable` | Not used up; can be tried again. |
 | 403 `ml_dsa_key_required` | Not used up, but this phone or app couldn't make the required ML-DSA key (Android 17 QPR1 or later). A new link is needed once it can. |
+| 403 `slh_dsa_key_required` | Not used up, but the app sent no SLH-DSA key, because it couldn't make one or the link has no `slh`. |
 | 403 `pq_key_exchange_required` | Not used up; can be tried again. The connection used no ML-KEM. |
 | 403 `user_disabled`, 429 | Used up; a new one is needed. |
 | Other 5xx | May have been used up: try again, and a 401 then means it was. |
@@ -287,7 +328,8 @@ restarts, needs a network) does whatever is due:
   - Removing the enrollment deletes them all.
 - At 2/3 of the device credential's lifetime: a new Keystore key (attested
   for the current credential) and, with the same challenge, a new ML-DSA
-  key, then `device/simplereenroll` with the new key and its proof. The app
+  key, a new SLH-DSA key if the server has one itself, then
+  `device/simplereenroll` with the new keys and their proofs. The app
   stores the new credential and then uses it once (`wifi/profile`), which
   makes the server revoke the old one, and deletes the old keys. A server
   without a Wi-Fi profile answers `wifi/profile` with 404 before
@@ -304,8 +346,13 @@ restarts, needs a network) does whatever is due:
   unavailable attestation status list, or a new device key the phone
   couldn't make) are retried with the usual backoff, and the prepared
   ML-DSA key is deleted.
-- A credential that has an ML-DSA key can't renew without a new one: if
-  the phone can't make it, the current credential is kept and the
+- A credential without an SLH-DSA key is also renewed early, as soon as the
+  app has a fingerprint of the server's key. If the key can't be made, the
+  check continues without an error and the next one tries again. A lasting
+  refusal (`400 bad_slh_dsa_key` or `403 attestation_refused`) records the
+  OS build (`slh_dsa_refused_on`), like above.
+- A credential that has an ML-DSA or SLH-DSA key can't renew without a new
+  one: if the phone can't make it, the current credential is kept and the
   renewal's failure decides what happens next.
 - If the renewal fails, its answer is lost or storing the new credential
   fails, the app keeps the current one, deletes the new keys, and the next
@@ -346,10 +393,10 @@ restarts, needs a network) does whatever is due:
   otherwise look like a network error and be retried forever; an expired
   credential needs a new setup link.
 - The same goes for a stored enrollment the app can't read and for a
-  device credential whose EC or ML-DSA key is gone from the Keystore: the
-  app stops and asks for a new setup link. A setup replaces the stored
-  state, even an unreadable one, and deletes all other device and ML-DSA
-  keys. Every check also deletes keys left behind by a setup or renewal
+  device credential whose EC, ML-DSA or SLH-DSA key is gone: the app stops
+  and asks for a new setup link. A setup replaces the stored state, even an
+  unreadable one, and deletes all other device, ML-DSA and SLH-DSA keys.
+  Every check also deletes keys left behind by a setup or renewal
   that was interrupted before its state was stored.
 - A failed request is retried by the next daily run, and a run started
   from the app, after a connection or after the server's wait is retried
@@ -392,9 +439,11 @@ this applies only to answers after the server's proof.
 | 401 | The server doesn't know the device credential, or none came with the request: stops; needs a new setup link. (A disabled device or a reused replaced credential gets 403, below; an expired credential fails the TLS handshake, so the app doesn't offer it.) |
 | 401 `credential_superseded` | The connection was opened with a replaced credential: reconnects with the current one and retries once; if that gets it again, retried later. |
 | (no valid server proof) | Sends nothing else and changes nothing. Retried soon, with backoff. |
-| 401 `bad_signature` | The `ML-DSA-Signature` was missing, malformed or wrong for this request and connection. The device isn't disabled; the daily check tries again, and if it persists the phone needs a new setup link (a bug or a lost key). |
+| 401 `bad_signature` | The `ML-DSA-Signature` or `SLH-DSA-Signature` was missing, malformed or wrong for this request and connection. The device isn't disabled; the daily check tries again, and if it persists the phone needs a new setup link (a bug or a lost key). |
 | 403 `ml_dsa_key_required` | The server requires an ML-DSA key and this credential has none: stops; needs a new setup link on a phone that can make one (Android 17 QPR1 or later). |
 | 400 `bad_ml_dsa_key` | At a renewal, the new key or its proof was refused. The current credential still works; the daily check tries again with another key. |
+| 403 `slh_dsa_key_required` | The server requires an SLH-DSA key and this credential has none: stops; needs a new setup link. |
+| 400 `bad_slh_dsa_key` | The same as `bad_ml_dsa_key`, for the SLH-DSA key. |
 | 403 `pq_key_exchange_required` | The TLS key exchange used no ML-KEM. This is about the connection, not the device, so nothing stops: the daily check tries again. |
 | (no request) | The device credential has expired: stops without contacting the server; needs a new setup link. |
 | 403 `device_disabled`, `credential_reuse` | The device is disabled: stops; needs a new setup link. |
@@ -509,6 +558,11 @@ All met by eap-enroll-server:
 
 ## Proposals for the server
 
+- Wait longer than 30 seconds for the request after `server/proof`, for
+  example 90 seconds, the most the app spends on one connection. The app
+  makes its SLH-DSA signatures in that time. On a locked Pixel 10 Pro XL
+  the two for a renewal take about 5 seconds, but a much slower phone could
+  run out of time.
 - `wifi/profile` could say whether the network is WPA3-Enterprise only
   (for example `"security": "wpa3-enterprise"` or `"wpa2-enterprise"`).
   Until then the app has a local setting for it.

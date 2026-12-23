@@ -19,7 +19,9 @@ need device management, a work profile or Google Play services.
   phone's TEE, signs every request to the server. It needs Android 17 QPR1
   or later.
 - If the server has an SLH-DSA key, it proves itself to the phone with that
-  key on every connection. This works on every supported Android version.
+  key on every connection, and a third key per device credential
+  (SLH-DSA-SHA2-256f) also signs every request. This works on every
+  supported Android version.
 - A manual mode for any CA: the app makes the key and a certificate
   request (CSR) to be signed by the CA, and imports the certificate.
 
@@ -109,14 +111,16 @@ expires and the phone needs a new setup link.
 Each device credential also has an ML-DSA-87 key, kept with it in the
 phone's TEE. Every request that uses the credential is signed with that
 key. A renewal makes a new one, and a credential issued without one is
-renewed early to add it once the phone can make it.
+renewed early to add it once the phone can make it. The same goes for an
+SLH-DSA key, with a server that has one itself.
 
 The main screen shows whether everything is in order, the details of both
 certificates, and where the device's ML-DSA key lives (`TEE, attested`)
-or `none` on a phone or app that can't make one. **Server proof** says
-whether the server has to prove itself with its SLH-DSA key as well as its
-TLS certificate. A notification warns if a certificate is close to expiring
-and renewal hasn't worked, or if the server has refused the phone.
+or `none` on a phone or app that can't make one. **SLH-DSA key** says how
+that key is stored, and **Server proof** whether the server has to prove
+itself with its SLH-DSA key as well as its TLS certificate. A notification
+warns if a certificate is close to expiring and renewal hasn't worked, or
+if the server has refused the phone.
 
 - **Check now** runs the daily check straight away. On a phone that doesn't
   require server proofs yet, it also asks whether the server has an SLH-DSA
@@ -241,7 +245,11 @@ lattices (which ML-DSA is built on) are broken. The phone gets the key's
 fingerprint from the setup link, or from the server once it's enrolled.
 From then on the server has to sign a value from each new TLS connection
 before the app sends its request, so a forged TLS certificate isn't enough
-to pose as the server.
+to pose as the server. Device credentials get an SLH-DSA key of their own
+in return, which signs every request besides the ML-DSA key. Android's
+secure hardware has no SLH-DSA, so the app does the signing itself; the key
+is stored encrypted with a key that stays in the phone's StrongBox or TEE.
+
 More detail:
 
 - [docs/enrollment.md](docs/enrollment.md): setup, renewal, confirmation,

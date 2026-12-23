@@ -70,6 +70,7 @@ class MainActivity : Activity() {
         val state: EnrollmentState?,
         val deviceKey: String?,
         val mlDsaKey: String?,
+        val slhDsaWrapping: String?,
         val now: Long,
         val wifiInstalled: Boolean = true,
         val unreadable: Boolean = false,
@@ -212,13 +213,16 @@ class MainActivity : Activity() {
                     runCatching { mlDsaKeys.describeWithAttestation(it) }
                         .getOrElse { e -> "unknown: ${e.message}" }
                 }
+                val slhDsaWrapping = state?.slhDsaAlias?.let {
+                    runCatching { AndroidWrappingKeys().describe(it) }.getOrNull()
+                }
                 val wifiInstalled = state?.profile?.let { profile ->
                     runCatching { SuggestionInstaller(app).isInstalled(profile) }.getOrDefault(true)
                 } ?: true
-                Snapshot(state, key, mlDsaKey, System.currentTimeMillis(), wifiInstalled = wifiInstalled)
+                Snapshot(state, key, mlDsaKey, slhDsaWrapping, System.currentTimeMillis(), wifiInstalled = wifiInstalled)
             } catch (e: Exception) {
                 AppLog.add("Enrollment state unreadable: ${Errors.describe(e)}")
-                Snapshot(null, null, null, System.currentTimeMillis(), unreadable = true)
+                Snapshot(null, null, null, null, System.currentTimeMillis(), unreadable = true)
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -250,7 +254,7 @@ class MainActivity : Activity() {
         if (state != null) {
             statusHeader.visibility = View.VISIBLE
             renderStatus(state, snap.now, snap.wifiInstalled)
-            renderDetails(state, snap.deviceKey, snap.mlDsaKey)
+            renderDetails(state, snap.deviceKey, snap.mlDsaKey, snap.slhDsaWrapping)
         } else if (snap.unreadable && !busy) {
             statusHeader.visibility = View.VISIBLE
             showStatus(Tone.ERROR, getString(R.string.status_unreadable_title), Notifier.UNREADABLE)
@@ -339,7 +343,7 @@ class MainActivity : Activity() {
         statusIcon.imageTintList = ColorStateList.valueOf(getColor(iconTint))
     }
 
-    private fun renderDetails(state: EnrollmentState, deviceKey: String?, mlDsaKey: String?) {
+    private fun renderDetails(state: EnrollmentState, deviceKey: String?, mlDsaKey: String?, slhDsaWrapping: String?) {
         details.removeAllViews()
         val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
         state.profile?.let {
@@ -375,6 +379,14 @@ class MainActivity : Activity() {
             when {
                 state.mlDsaAlias == null -> getString(R.string.ml_dsa_key_none)
                 mlDsaKey != null -> mlDsaKey
+                else -> "unknown"
+            },
+        )
+        detail(
+            R.string.detail_slh_dsa_key,
+            when {
+                state.slhDsaAlias == null -> getString(R.string.slh_dsa_key_none)
+                slhDsaWrapping != null -> getString(R.string.slh_dsa_key_value, slhDsaWrapping)
                 else -> "unknown"
             },
         )

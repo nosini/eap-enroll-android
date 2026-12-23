@@ -31,6 +31,14 @@ fun interface MlDsaSigner {
 /** A new ML-DSA key registered with a device credential: its chain and its signer. */
 class NewMlDsaKey(val chain: List<ByteArray>, val signer: MlDsaSigner)
 
+/** Signs a version 2 message ([SignedMessage]) with an SLH-DSA key. */
+fun interface SlhDsaSigner {
+    fun sign(message: ByteArray): ByteArray
+}
+
+/** A new SLH-DSA key registered with a device credential: its public key and its signer. */
+class NewSlhDsaKey(val publicKey: ByteArray, val signer: SlhDsaSigner)
+
 /**
  * The server didn't prove itself with an SLH-DSA key this phone has pinned.
  * Whatever it answered came from an unknown server and means nothing for the
@@ -78,9 +86,9 @@ val AndroidTlsExporter = TlsExporter { socket, label, length ->
 }
 
 /**
- * The version 1 message, which the device credential's keys sign (the
- * server's docs/protocol.md, "Signing a request"). The server proof signs
- * version 2, [SignedMessage].
+ * The version 1 message, for credentials and requests without an SLH-DSA key
+ * (the server's docs/protocol.md, "Signing a request"). [SignedMessage] is
+ * version 2.
  */
 object RequestSignature {
     const val EXPORTER_LABEL = "EXPORTER-eap-enroll-request-signature"
@@ -189,11 +197,12 @@ class EstClient(
         csr: ByteArray,
         attestation: List<ByteArray>? = null,
         mlDsa: NewMlDsaKey? = null,
+        slhDsa: NewSlhDsaKey? = null,
     ): List<X509Certificate> =
         certificates(
             post(
                 "device/simpleenroll", PKCS10, encodeCsr(csr), bearer = code,
-                withCredential = false, newKeys = NewKeys(attestation, mlDsa),
+                withCredential = false, newKeys = NewKeys(attestation, mlDsa, slhDsa),
             ),
         )
 
@@ -201,17 +210,18 @@ class EstClient(
      * New device credential; authenticated with the current one.
      * [attestation] is the new key's attestation chain, generated with
      * SHA-256 of the current credential's certificate as the challenge.
-     * [mlDsa] is the new ML-DSA key registered with the credential.
+     * [mlDsa] and [slhDsa] are the new keys registered with the credential.
      */
     fun reenrollDevice(
         csr: ByteArray,
         attestation: List<ByteArray>? = null,
         mlDsa: NewMlDsaKey? = null,
+        slhDsa: NewSlhDsaKey? = null,
     ): List<X509Certificate> =
         certificates(
             post(
                 "device/simplereenroll", PKCS10, encodeCsr(csr),
-                newKeys = NewKeys(attestation, mlDsa),
+                newKeys = NewKeys(attestation, mlDsa, slhDsa),
             ),
         )
 
@@ -269,7 +279,7 @@ class EstClient(
     private class Response(val status: Int, val contentType: String?, val body: ByteArray)
 
     /** What an enrollment or renewal registers besides its CSR's key. */
-    private class NewKeys(attestation: List<ByteArray>?, val mlDsa: NewMlDsaKey?) {
+    private class NewKeys(attestation: List<ByteArray>?, val mlDsa: NewMlDsaKey?, val slhDsa: NewSlhDsaKey?) {
         val attestation: ByteArray? = attestation?.let(::concatenate)
         val mlDsaChain: ByteArray? = mlDsa?.let { concatenate(it.chain) }
     }
@@ -407,7 +417,8 @@ class EstClient(
 
     /**
      * The signatures and new keys of a request, made after the handshake: they
-     * cover a value exported from the connection.
+     * cover values exported from the connection. Which message a key signs
+     * depends on whether its credential has (or gets) an SLH-DSA key.
      */
     private fun signedHeaders(
         socket: SSLSocket,
@@ -417,21 +428,43 @@ class EstClient(
         method: String,
         path: String,
     ): Map<String, String> {
-        val message by lazy {
+        val certificate = socket.session.localCertificates?.firstOrNull()?.encoded
+        val version1 by lazy {
             RequestSignature.message(
                 exporter.export(socket, RequestSignature.EXPORTER_LABEL, RequestSignature.EXPORTER_LENGTH),
-                socket.session.localCertificates?.firstOrNull()?.encoded, body, method, path,
+                certificate, body, method, path,
             )
         }
+        val newKeysHash = newKeys?.let {
+            SignedMessage.newKeysHash(it.attestation, it.mlDsaChain, it.slhDsa?.publicKey)
+        }
+        fun version2(purpose: SignedMessage.Purpose) = SignedMessage.build(
+            purpose,
+            exporter.export(socket, purpose.exporterLabel, SignedMessage.EXPORTER_LENGTH),
+            certificate, newKeysHash, body, method, path,
+        )
+
         val headers = LinkedHashMap<String, String>()
         fun header(name: String, value: ByteArray) {
             headers[name] = Base64.getEncoder().encodeToString(value)
         }
-        signedBy?.mlDsa?.let { header("ML-DSA-Signature", it.sign(message)) }
-        newKeys?.attestation?.let { header("Key-Attestation", it) }
-        newKeys?.mlDsa?.let {
+        if (signedBy?.slhDsa != null) {
+            val message = version2(SignedMessage.Purpose.REQUEST)
+            signedBy.mlDsa?.let { header("ML-DSA-Signature", it.sign(message)) }
+            header("SLH-DSA-Signature", signedBy.slhDsa.sign(message))
+        } else {
+            signedBy?.mlDsa?.let { header("ML-DSA-Signature", it.sign(version1)) }
+        }
+        if (newKeys == null) return headers
+        newKeys.attestation?.let { header("Key-Attestation", it) }
+        val proven = if (newKeys.slhDsa != null) version2(SignedMessage.Purpose.NEW_KEY) else null
+        newKeys.mlDsa?.let {
             header("ML-DSA-Key", newKeys.mlDsaChain!!)
-            header("ML-DSA-Key-Proof", it.signer.sign(message))
+            header("ML-DSA-Key-Proof", it.signer.sign(proven ?: version1))
+        }
+        newKeys.slhDsa?.let {
+            header("SLH-DSA-Key", it.publicKey)
+            header("SLH-DSA-Key-Proof", it.signer.sign(proven!!))
         }
         return headers
     }

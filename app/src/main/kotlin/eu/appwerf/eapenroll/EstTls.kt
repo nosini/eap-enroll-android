@@ -26,6 +26,8 @@ class ClientCredential(
     val chain: List<X509Certificate>,
     /** Signs the credential's requests with its ML-DSA key, if the credential has one. */
     val mlDsa: MlDsaSigner? = null,
+    /** Signs the credential's requests with its SLH-DSA key, if the credential has one. */
+    val slhDsa: SlhDsaSigner? = null,
 ) {
     init {
         require(chain.isNotEmpty()) { "Empty certificate chain" }

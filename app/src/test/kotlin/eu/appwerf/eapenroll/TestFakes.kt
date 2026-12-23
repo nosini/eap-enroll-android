@@ -18,6 +18,10 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.Collections
 import java.util.Date
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
@@ -142,6 +146,39 @@ class MemoryMlDsaKeys : MlDsaKeys {
             return ByteArray(4627) { digest[it % digest.size] }
         }
     }
+}
+
+/** AES-GCM keys in memory in place of the Keystore's. */
+class MemoryWrappingKeys : WrappingKeys {
+    val keys = LinkedHashMap<String, SecretKey>()
+
+    /** Thrown by [create], like a Keystore that fails. */
+    var createFailure: Exception? = null
+
+    override fun create(alias: String) {
+        createFailure?.let { throw it }
+        keys[alias] = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    }
+
+    override fun exists(alias: String) = alias in keys
+
+    override fun encrypt(alias: String, plaintext: ByteArray): WrappingKeys.Encrypted {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, keys[alias])
+        return WrappingKeys.Encrypted(cipher.iv, cipher.doFinal(plaintext))
+    }
+
+    override fun decrypt(alias: String, encrypted: WrappingKeys.Encrypted): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, keys[alias], GCMParameterSpec(128, encrypted.iv))
+        return cipher.doFinal(encrypted.ciphertext)
+    }
+
+    override fun delete(alias: String) {
+        keys.remove(alias)
+    }
+
+    override fun aliases() = keys.keys.toList()
 }
 
 /** Stores JSON, so every step also goes through the state serialisation. */

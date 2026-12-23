@@ -181,6 +181,12 @@ data class EnrollmentState(
     val previousMlDsaAlias: String? = null,
     /** The OS build on which making an ML-DSA key failed; the early renewal waits for the next one. */
     val mlDsaUnavailableOn: String? = null,
+    /** The SLH-DSA key of the current device credential, or null for one issued without it. */
+    val slhDsaAlias: String? = null,
+    /** The SLH-DSA key of the previous device credential; deleted with that credential. */
+    val previousSlhDsaAlias: String? = null,
+    /** The OS build on which the server refused to add an SLH-DSA key; the next try waits for another one. */
+    val slhDsaRefusedOn: String? = null,
     /**
      * Fingerprints of the server's SLH-DSA keys. With any, the server has to
      * prove itself with one of them on every connection.
@@ -235,6 +241,9 @@ data class EnrollmentState(
         mlDsaAlias?.let { put("ml_dsa_alias", it) }
         previousMlDsaAlias?.let { put("previous_ml_dsa_alias", it) }
         mlDsaUnavailableOn?.let { put("ml_dsa_unavailable_on", it) }
+        slhDsaAlias?.let { put("slh_dsa_alias", it) }
+        previousSlhDsaAlias?.let { put("previous_slh_dsa_alias", it) }
+        slhDsaRefusedOn?.let { put("slh_dsa_refused_on", it) }
         put("server_slh_dsa_keys", JSONArray(serverKeys))
         profile?.let { put("profile", Profiles.toJson(it)) }
         put("wpa3", wpa3)
@@ -274,6 +283,9 @@ data class EnrollmentState(
             mlDsaAlias = json.optStringOrNull("ml_dsa_alias"),
             previousMlDsaAlias = json.optStringOrNull("previous_ml_dsa_alias"),
             mlDsaUnavailableOn = json.optStringOrNull("ml_dsa_unavailable_on"),
+            slhDsaAlias = json.optStringOrNull("slh_dsa_alias"),
+            previousSlhDsaAlias = json.optStringOrNull("previous_slh_dsa_alias"),
+            slhDsaRefusedOn = json.optStringOrNull("slh_dsa_refused_on"),
             serverKeys = json.optStringList("server_slh_dsa_keys"),
             profile = json.optJSONObject("profile")?.let { Profiles.fromJson(it) },
             wpa3 = json.optBoolean("wpa3", wpa3),
@@ -327,7 +339,8 @@ class Enroller(
     private val bootCount: () -> Int = { 0 },
     private val wifiKeys: WifiKeys = NoWifiKeys,
     private val mlDsaKeys: MlDsaKeys = NoMlDsaKeys,
-    /** The OS build, to retry an early renewal to add an ML-DSA key only after an update. */
+    private val slhDsaKeys: SlhDsaKeys = NoSlhDsaKeys,
+    /** The OS build, to retry an early renewal to add an ML-DSA or SLH-DSA key only after an update. */
     private val osBuild: () -> String = { "" },
     private val exporter: TlsExporter = AndroidTlsExporter,
     private val sessionTickets: SessionTicketRefuser = AndroidSessionTicketRefuser,
@@ -366,6 +379,7 @@ class Enroller(
         val alias = keys.create(challenge = challenge)
         var mlDsaAlias: String? = null
         var mlDsaUnavailableOn: String? = null
+        var slhDsaAlias: String? = null
         // Only this link's key counts for the setup. The stored ones stay in
         // force for the current enrollment unless this setup replaces it.
         val serverKeys = listOfNotNull(link.serverKey)
@@ -378,15 +392,27 @@ class Enroller(
                     "${Errors.describe(e)}; enrolling without one")
                 null
             }
+            // Only a server with a key of its own knows SLH-DSA keys.
+            if (serverKeys.isNotEmpty()) {
+                slhDsaAlias = try {
+                    slhDsaKeys.create()
+                } catch (e: Exception) {
+                    log("Making an SLH-DSA key failed: ${Errors.describe(e)}; enrolling without one")
+                    null
+                }
+            }
             val keyPair = keys.keyPair(alias)
             // Without the current credential, if there is one: the server
             // would refuse an expired one in the handshake.
             val newMlDsa = mlDsaAlias?.let(::newMlDsaKey)
+            val newSlhDsa = slhDsaAlias?.let(::newSlhDsaKey)
             val chain = EstClient(
                 link.serverUrl, link.caFingerprint, exporter = exporter, sessionTickets = sessionTickets,
                 serverKeys = serverKeys, log = log,
             ).use {
-                it.enrollDevice(link.code, Csr.create(keyPair, "eap-enroll"), keys.attestation(alias), newMlDsa)
+                it.enrollDevice(
+                    link.code, Csr.create(keyPair, "eap-enroll"), keys.attestation(alias), newMlDsa, newSlhDsa,
+                )
             }
             checkIssued(chain, keyPair.public)
             // Replaces whatever was stored, even a state that can't be read.
@@ -398,6 +424,7 @@ class Enroller(
                 link.serverUrl, link.caFingerprint, alias, chain, wpa3 = wpa3,
                 mlDsaAlias = mlDsaAlias,
                 mlDsaUnavailableOn = mlDsaUnavailableOn,
+                slhDsaAlias = slhDsaAlias,
                 serverKeys = serverKeys,
                 pendingWifiKeyAliases = previous?.let { listOfNotNull(it.wifiKeyAlias) + it.pendingWifiKeyAliases }
                     .orEmpty().distinct(),
@@ -408,10 +435,11 @@ class Enroller(
             // Best effort: a key that stays is deleted by a later check.
             runCatching { keys.delete(alias) }
             mlDsaAlias?.let { runCatching { mlDsaKeys.delete(it) } }
+            slhDsaAlias?.let { runCatching { slhDsaKeys.delete(it) } }
             throw e
         }
         // The previous enrollment's keys, and any left over.
-        deleteOtherKeys(setOf(alias), setOfNotNull(mlDsaAlias))
+        deleteOtherKeys(setOf(alias), setOfNotNull(mlDsaAlias), setOfNotNull(slhDsaAlias))
         log("Device credential for ${Certs.commonName(chain[0])}, valid until ${chain[0].notAfter}")
         try {
             maintainLocked(renewWifi = true, byUser = true)
@@ -502,10 +530,15 @@ class Enroller(
         } catch (e: Exception) {
             log("Deleting ML-DSA keys failed: ${Errors.describe(e)}")
         }
+        try {
+            slhDsaKeys.deleteOthers(emptySet())
+        } catch (e: Exception) {
+            log("Deleting SLH-DSA keys failed: ${Errors.describe(e)}")
+        }
     }
 
     /** Best effort: a key that can't be deleted now is deleted by a later check. */
-    private fun deleteOtherKeys(keep: Set<String>, keepMlDsa: Set<String>) {
+    private fun deleteOtherKeys(keep: Set<String>, keepMlDsa: Set<String>, keepSlhDsa: Set<String>) {
         try {
             keys.deleteOthers(keep)
         } catch (e: Exception) {
@@ -515,6 +548,11 @@ class Enroller(
             mlDsaKeys.deleteOthers(keepMlDsa)
         } catch (e: Exception) {
             log("Deleting unused ML-DSA keys failed: ${Errors.describe(e)}")
+        }
+        try {
+            slhDsaKeys.deleteOthers(keepSlhDsa)
+        } catch (e: Exception) {
+            log("Deleting unused SLH-DSA keys failed: ${Errors.describe(e)}")
         }
     }
 
@@ -542,6 +580,7 @@ class Enroller(
         deleteOtherKeys(
             setOfNotNull(state.deviceAlias, state.previousDeviceAlias),
             setOfNotNull(state.mlDsaAlias, state.previousMlDsaAlias),
+            setOfNotNull(state.slhDsaAlias, state.previousSlhDsaAlias),
         )
         try {
             // Before anything else, such as making a key for a renewal that can't work.
@@ -624,9 +663,19 @@ class Enroller(
                         "${Errors.describe(e)}; not renewing to add one")
                 }
             }
-            if (renewalDue || preparedMlDsaAlias != null) {
+            // The same for a credential without an SLH-DSA key, once the
+            // server has shown that it knows them by having a key itself.
+            var preparedSlhDsaAlias: String? = null
+            if (!renewalDue && mayAddSlhDsaKey(state)) {
                 try {
-                    state = renewDeviceCredential(state, preparedMlDsaAlias)
+                    preparedSlhDsaAlias = slhDsaKeys.create()
+                } catch (e: Exception) {
+                    log("Making an SLH-DSA key failed: ${Errors.describe(e)}; not renewing to add one")
+                }
+            }
+            if (renewalDue || preparedMlDsaAlias != null || preparedSlhDsaAlias != null) {
+                try {
+                    state = renewDeviceCredential(state, preparedMlDsaAlias, preparedSlhDsaAlias)
                     // The request was made with the credential that has just
                     // been replaced; renewDeviceCredential() retires it.
                     gotThrough(retired = false)
@@ -634,14 +683,22 @@ class Enroller(
                     if (!keepsCurrentCredential(e)) throw e
                     // The server checks the account before the attestation.
                     if (e is EstException) gotThrough()
-                    if (!renewalDue && e is EstException && (isAttestationRefused(e) || isBadMlDsaKey(e))) {
+                    if (!renewalDue && e is EstException &&
+                        (isAttestationRefused(e) || isBadMlDsaKey(e) || isBadSlhDsaKey(e))
+                    ) {
                         // Only adding a key, to a credential that works as
                         // it is: a lasting refusal waits for the next OS
                         // build rather than making new keys on every check.
                         // Temporary failures go the normal way below.
-                        state = state.copy(mlDsaUnavailableOn = osBuild())
+                        state = state.copy(
+                            mlDsaUnavailableOn = if (preparedMlDsaAlias != null) osBuild() else state.mlDsaUnavailableOn,
+                            slhDsaRefusedOn = if (preparedSlhDsaAlias != null) osBuild() else state.slhDsaRefusedOn,
+                        )
                         store.save(state)
-                        log("Renewing to add an ML-DSA key failed; trying again after the next OS update: " +
+                        val added = listOfNotNull(
+                            preparedMlDsaAlias?.let { "ML-DSA" }, preparedSlhDsaAlias?.let { "SLH-DSA" },
+                        ).joinToString(" and an ")
+                        log("Renewing to add an $added key failed; trying again after the next OS update: " +
                             Errors.describe(e))
                     } else {
                         log("Device credential renewal failed; keeping the current credential: ${Errors.describe(e)}")
@@ -756,6 +813,11 @@ class Enroller(
             fail(state, e, Problem.NEEDS_SETUP)
             Outcome.STOPPED
         }
+        // The same for a credential that never got an SLH-DSA key.
+        e.status == 403 && e.reason == "slh_dsa_key_required" -> {
+            fail(state, e, Problem.NEEDS_SETUP)
+            Outcome.STOPPED
+        }
         // About the connection, not the device: another network or an
         // update may change it.
         isKeyExchangeRefused(e) -> {
@@ -809,11 +871,17 @@ class Enroller(
     private fun keepsCurrentCredential(e: Exception): Boolean = when (e) {
         is NewDeviceKeyException -> true
         is EstException -> isAttestationRefused(e) || isBadAttestation(e) ||
-            isBadMlDsaKey(e) || isAttestationStatusUnavailable(e)
+            isBadMlDsaKey(e) || isBadSlhDsaKey(e) || isAttestationStatusUnavailable(e)
         else -> false
     }
 
     private fun isBadMlDsaKey(e: EstException) = e.status == 400 && e.reason == "bad_ml_dsa_key"
+
+    private fun isBadSlhDsaKey(e: EstException) = e.status == 400 && e.reason == "bad_slh_dsa_key"
+
+    /** Whether a renewal gives a credential without an SLH-DSA key its first one. */
+    private fun mayAddSlhDsaKey(state: EnrollmentState): Boolean =
+        state.slhDsaAlias == null && state.serverKeys.isNotEmpty() && state.slhDsaRefusedOn != osBuild()
 
     /** The server's attestation status list is unavailable for now; passes on its own. */
     private fun isAttestationStatusUnavailable(e: Exception) =
@@ -839,6 +907,7 @@ class Enroller(
     private var client: EstClient? = null
     private var clientCredential: X509Certificate? = null
     private var clientMlDsaAlias: String? = null
+    private var clientSlhDsaAlias: String? = null
 
     /**
      * The client for the stored device credential. Reused within a call,
@@ -849,11 +918,12 @@ class Enroller(
     private fun client(state: EnrollmentState): EstClient {
         val certificate = state.deviceChain[0]
         checkNotExpired(certificate)
-        // Without the ML-DSA key the credential can't be used any more.
+        // Without its other keys the credential can't be used any more.
         state.mlDsaAlias?.let { mlDsaKeys.chain(it) }
+        state.slhDsaAlias?.let { slhDsaKeys.publicKey(it) }
         client?.let {
             if (clientCredential == certificate && clientMlDsaAlias == state.mlDsaAlias &&
-                it.serverKeys == state.serverKeys
+                clientSlhDsaAlias == state.slhDsaAlias && it.serverKeys == state.serverKeys
             ) {
                 return it
             }
@@ -863,10 +933,13 @@ class Enroller(
         val signer = state.mlDsaAlias?.let { alias ->
             MlDsaSigner { message -> mlDsaKeys.sign(alias, message) }
         }
+        val slhDsaSigner = state.slhDsaAlias?.let { alias ->
+            SlhDsaSigner { message -> slhDsaKeys.sign(alias, message) }
+        }
         return EstClient(
             state.serverUrl,
             state.caFingerprint,
-            ClientCredential(keyPair.private, state.deviceChain, signer),
+            ClientCredential(keyPair.private, state.deviceChain, signer, slhDsaSigner),
             exporter = exporter,
             sessionTickets = sessionTickets,
             serverKeys = state.serverKeys,
@@ -875,6 +948,7 @@ class Enroller(
             client = it
             clientCredential = certificate
             clientMlDsaAlias = state.mlDsaAlias
+            clientSlhDsaAlias = state.slhDsaAlias
         }
     }
 
@@ -898,6 +972,7 @@ class Enroller(
         client = null
         clientCredential = null
         clientMlDsaAlias = null
+        clientSlhDsaAlias = null
     }
 
     /**
@@ -937,10 +1012,11 @@ class Enroller(
     /** The server has seen the current device credential since the renewal, so the old one is revoked. */
     private fun previousCredentialRetired(state: EnrollmentState): EnrollmentState {
         val previous = state.previousDeviceAlias
-        if (previous == null && state.previousMlDsaAlias == null) return state
+        if (previous == null && state.previousMlDsaAlias == null && state.previousSlhDsaAlias == null) return state
         previous?.let { keys.delete(it) }
         state.previousMlDsaAlias?.let { mlDsaKeys.delete(it) }
-        val next = state.copy(previousDeviceAlias = null, previousMlDsaAlias = null)
+        state.previousSlhDsaAlias?.let { slhDsaKeys.delete(it) }
+        val next = state.copy(previousDeviceAlias = null, previousMlDsaAlias = null, previousSlhDsaAlias = null)
         store.save(next)
         log("Previous device credential retired")
         return next
@@ -997,15 +1073,18 @@ class Enroller(
     private fun renewDeviceCredential(
         state: EnrollmentState,
         preparedMlDsaAlias: String? = null,
+        preparedSlhDsaAlias: String? = null,
     ): EnrollmentState {
         log("Renewing the device credential")
         // Always new keys: an attestation challenge is fixed when a key is
         // generated, and the server wants the hash of the credential
         // presented in this request. A credential that has an ML-DSA key
         // never renews without a new one; one that has none may add one.
+        // The same goes for an SLH-DSA key.
         val challenge = sha256(state.deviceChain[0].encoded)
         var alias: String? = null
         var newMlDsaAlias = preparedMlDsaAlias
+        var newSlhDsaAlias = preparedSlhDsaAlias
         val next = try {
             val newAlias = newDeviceKey { keys.create(challenge = challenge) }
             alias = newAlias
@@ -1021,13 +1100,25 @@ class Enroller(
                     }
                 }
             }
+            if (newSlhDsaAlias == null && (state.slhDsaAlias != null || mayAddSlhDsaKey(state))) {
+                newSlhDsaAlias = newDeviceKey {
+                    try {
+                        slhDsaKeys.create()
+                    } catch (e: Exception) {
+                        if (state.slhDsaAlias != null) throw e
+                        log("Making an SLH-DSA key failed: ${Errors.describe(e)}; renewing without one")
+                        null
+                    }
+                }
+            }
             val newMlDsa = newMlDsaAlias?.let { newDeviceKey { newMlDsaKey(it) } }
+            val newSlhDsa = newSlhDsaAlias?.let { newDeviceKey { newSlhDsaKey(it) } }
             val identity = Certs.commonName(state.deviceChain[0]).ifEmpty { "eap-enroll" }
             val (keyPair, csr, attestation) = newDeviceKey {
                 val keyPair = keys.keyPair(newAlias)
                 Triple(keyPair, Csr.create(keyPair, identity), keys.attestation(newAlias))
             }
-            val chain = client(state).reenrollDevice(csr, attestation, newMlDsa)
+            val chain = client(state).reenrollDevice(csr, attestation, newMlDsa, newSlhDsa)
             checkIssued(chain, keyPair.public)
             // A failed or lost renewal throws above and leaves the current
             // credential in place: the next check renews again with it, and
@@ -1043,6 +1134,9 @@ class Enroller(
                 mlDsaAlias = newMlDsaAlias,
                 previousMlDsaAlias = state.mlDsaAlias,
                 mlDsaUnavailableOn = if (newMlDsaAlias != null) null else osBuild(),
+                slhDsaAlias = newSlhDsaAlias,
+                previousSlhDsaAlias = state.slhDsaAlias,
+                slhDsaRefusedOn = if (newSlhDsaAlias != null) null else state.slhDsaRefusedOn,
                 problem = if (state.problem == Problem.USER_DISABLED) null else state.problem,
             )
             store.save(next)
@@ -1052,11 +1146,13 @@ class Enroller(
             // Best effort: a key that stays is deleted by a later check.
             alias?.let { runCatching { keys.delete(it) } }
             newMlDsaAlias?.let { runCatching { mlDsaKeys.delete(it) } }
+            newSlhDsaAlias?.let { runCatching { slhDsaKeys.delete(it) } }
             throw e
         }
         // The state has the new credential; the keys it replaced go now.
         state.previousDeviceAlias?.let { runCatching { keys.delete(it) } }
         state.previousMlDsaAlias?.let { runCatching { mlDsaKeys.delete(it) } }
+        state.previousSlhDsaAlias?.let { runCatching { slhDsaKeys.delete(it) } }
         // From here on only the new credential: no connection or TLS session
         // of the old one may be used again.
         closeClient()
@@ -1066,6 +1162,9 @@ class Enroller(
 
     private fun newMlDsaKey(alias: String): NewMlDsaKey =
         NewMlDsaKey(mlDsaKeys.chain(alias)) { message -> mlDsaKeys.sign(alias, message) }
+
+    private fun newSlhDsaKey(alias: String): NewSlhDsaKey =
+        NewSlhDsaKey(slhDsaKeys.publicKey(alias)) { message -> slhDsaKeys.sign(alias, message) }
 
     /** Runs a step of making the new device key and its CSR, which happens on the phone only. */
     private fun <T> newDeviceKey(step: () -> T): T = try {
@@ -1261,6 +1360,9 @@ class Enroller(
                 e.status == 403 && e.reason == "ml_dsa_key_required" ->
                     "The setup link wasn't used up, but this phone can't make the ML-DSA key the server " +
                         "requires (it needs Android 17 QPR1 or later); a new link is needed once it can."
+                e.status == 403 && e.reason == "slh_dsa_key_required" ->
+                    "The setup link wasn't used up, but the server requires an SLH-DSA key and this phone sent none. " +
+                        "If trying again doesn't help, ask for a new link."
                 isKeyExchangeRefused(e) -> "The setup link wasn't used up and can be tried again."
                 e.status == 403 || e.status == 429 -> "The setup link is used up; a new one is needed."
                 e.status >= 500 -> "The setup link may have been used up. Try it again; " +
@@ -1408,9 +1510,13 @@ object Errors {
             "The enrollment server requires an ML-DSA key, which this phone or app couldn't make " +
                 "(it needs Android 17 QPR1 or later); the phone needs a new setup link once it can."
         e.reason == "bad_signature" ->
-            "The server didn't accept this phone's ML-DSA request signature; if this keeps happening, " +
+            "The server didn't accept this phone's ML-DSA or SLH-DSA request signature; if this keeps happening, " +
                 "set the phone up again with a new link."
         e.reason == "bad_ml_dsa_key" -> "The server couldn't use this phone's ML-DSA key."
+        e.reason == "bad_slh_dsa_key" -> "The server couldn't use this phone's SLH-DSA key."
+        e.reason == "slh_dsa_key_required" ->
+            "The enrollment server requires an SLH-DSA key, which this phone's credential doesn't have; " +
+                "the phone needs a new setup link."
         e.reason == "pq_key_exchange_required" ->
             "The enrollment server requires a post-quantum key exchange (ML-KEM), which this connection didn't " +
                 "use; the phone may need an Android update."

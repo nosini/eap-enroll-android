@@ -49,16 +49,22 @@ Releases are signed with this certificate (check with
     CN=EAP Enroll
     SHA-256 13:F8:8F:4D:76:22:54:BA:A4:32:A9:44:29:E2:85:C2:B0:C0:84:33:E4:28:E3:1C:92:62:9A:4E:14:94:75:05
 
+For releases with `SHA256SUMS`, [verify the three signatures and the
+APK checksum](docs/releases.md#verifying-a-download) with OpenSSL 3.5 or
+newer.
+
 Releases after 0.5.0 also have a build provenance attestation, a
 Sigstore signature that ties the APK's SHA-256 to the commit and the
 GitHub Actions run that built it. Check it with the GitHub CLI:
 
     gh attestation verify eap-enroll-<version>.apk \
         --repo nosini/eap-enroll-android \
-        --signer-workflow nosini/eap-enroll-android/.github/workflows/build.yml \
+        --signer-workflow nosini/eap-enroll-android/.github/workflows/sign.yml \
         --source-ref refs/tags/v<version> --deny-self-hosted-runners
 
-They are also immutable releases: once published, their APK and tag
+For versions 0.5.1 through 0.9.0, use `build.yml` in place of `sign.yml`.
+
+Releases after 0.5.0 are also immutable: once published, their APK and tag
 can't be changed. This checks a download against GitHub's attestation
 of the release:
 

@@ -1,0 +1,173 @@
+# Sign the unsigned APK before sign.yml signs its checksum.
+# Neither Gradle nor any other code from the project runs next to the
+# keystore.
+name: Sign APKs
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Artifact with the release files; NAME-unsigned.apk becomes NAME.apk
+        type: string
+        required: true
+      checksums:
+        description: SHA-256 checksums of those files, in sha256sum format
+        type: string
+        required: true
+      key-alias:
+        description: Alias of the signing key in the keystore
+        type: string
+        required: true
+      min-sdk:
+        description: The app's minSdk, at least 24
+        type: number
+        required: true
+      build-tools:
+        description: Version of the Android build tools
+        type: string
+        required: true
+    outputs:
+      artifact:
+        description: Name of the artifact with the signed release files
+        value: ${{ jobs.sign-apk.outputs.artifact }}
+      checksums:
+        description: SHA-256 checksums of the signed release files
+        value: ${{ jobs.sign-apk.outputs.checksums }}
+    secrets:
+      SIGNING_KEYSTORE_BASE64:
+        description: The PKCS12 keystore, base64-encoded
+        required: true
+      SIGNING_STORE_PASSWORD:
+        description: The keystore's password
+        required: true
+
+permissions: {}
+
+jobs:
+  sign-apk:
+    name: APK signature
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: release
+    outputs:
+      artifact: signed-release-files
+      checksums: ${{ steps.checksums.outputs.checksums }}
+    env:
+      BUILD_TOOLS: ${{ inputs.build-tools }}
+    steps:
+      - name: Install the Android build tools
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          if [ -x "$tools/apksigner" ] && [ -x "$tools/zipalign" ]; then
+            exit 0
+          fi
+          # sdkmanager refuses --install without the licenses, which a fresh
+          # image doesn't have yet.
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;$BUILD_TOOLS"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+
+      - name: Check the files
+        env:
+          CHECKSUMS: ${{ inputs.checksums }}
+        run: |
+          set -euo pipefail
+          cd dist
+          export LC_ALL=C
+          sha256sum -- * | cmp - <(printf '%s\n' "$CHECKSUMS")
+
+      - name: Sign the APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          EXPECTED_SHA256: ${{ vars.SIGNING_CERT_SHA256 }}
+          KEY_ALIAS: ${{ inputs.key-alias }}
+          MIN_SDK: ${{ inputs.min-sdk }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$SIGNING_STORE_PASSWORD" ]; then
+            echo "::error::SIGNING_KEYSTORE_BASE64 and SIGNING_STORE_PASSWORD must be set in the release environment"
+            exit 1
+          fi
+          expected=$(tr -d ': ' <<< "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')
+          if ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::the variable SIGNING_CERT_SHA256 is not a SHA-256"
+            exit 1
+          fi
+          if [ "$MIN_SDK" -lt 24 ]; then
+            echo "::error::min-sdk below 24 would need the old JAR signature"
+            exit 1
+          fi
+          shopt -s nullglob
+          apks=(dist/*-unsigned.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::the build has no *-unsigned.apk"
+            exit 1
+          fi
+
+          umask 077
+          tmp=$(mktemp -d "$RUNNER_TEMP/apk-signing.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          base64 -d <<< "$KEYSTORE_BASE64" > "$tmp/release.p12"
+          unset KEYSTORE_BASE64
+
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          for unsigned in "${apks[@]}"; do
+            apk="${unsigned%-unsigned.apk}.apk"
+            if [ -e "$apk" ]; then
+              echo "::error::the build has both $unsigned and $apk"
+              exit 1
+            fi
+            "$tools/zipalign" -P 16 -f 4 "$unsigned" "$tmp/aligned.apk"
+            "$tools/apksigner" sign --ks "$tmp/release.p12" --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:SIGNING_STORE_PASSWORD --min-sdk-version "$MIN_SDK" \
+              --v1-signing-enabled false --v2-signing-enabled true \
+              --v3-signing-enabled true --v4-signing-enabled false \
+              --out "$apk" "$tmp/aligned.apk"
+            rm "$unsigned"
+            chmod 644 "$apk"
+
+            # apksigner prints "Signer #1 ..." or "V2 Signer: ..." depending
+            # on its version. Require one certificate, the expected one.
+            actual=$("$tools/apksigner" verify --min-sdk-version "$MIN_SDK" --print-certs "$apk" \
+              | sed -n -E 's/^.*[Ss]igner.* certificate SHA-256 digest: *([0-9a-fA-F:]+)$/\1/p' \
+              | tr -d ':' | tr '[:upper:]' '[:lower:]' | sort -u)
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$apk is signed by ${actual:-nobody}, expected $expected"
+              exit 1
+            fi
+            output=$("$tools/apksigner" verify --min-sdk-version "$MIN_SDK" -v "$apk")
+            echo "$output"
+            grep -Eq '^Verified using v[23] scheme \(APK Signature Scheme v[23]\): true$' <<< "$output"
+            # apksigner ignores JAR signatures from minSdk 24 on, so look for
+            # their files.
+            entries=$(unzip -Z1 "$apk")
+            if grep -iE '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' <<< "$entries"; then
+              echo "::error::$apk contains a v1 (JAR) signature"
+              exit 1
+            fi
+          done
+
+      - name: Hash the files
+        id: checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          export LC_ALL=C
+          {
+            echo 'checksums<<END_OF_CHECKSUMS'
+            sha256sum -- *
+            echo END_OF_CHECKSUMS
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

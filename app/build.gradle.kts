@@ -15,7 +15,7 @@ fun signingValue(property: String, env: String): String? =
 
 android {
     namespace = "eu.appwerf.eapenroll"
-    // Pinned, also for apksigner in CI (.github/workflows/build.yml).
+    // Match the CI SDK setup and the apksigner version in release.yml.
     buildToolsVersion = "37.0.0"
     compileSdk {
         version = release(37) {
@@ -32,9 +32,8 @@ android {
     }
 
     signingConfigs {
-        // Self-signed release key for sideloading. CI passes it through SIGNING_*
-        // environment variables; local builds read the gitignored
-        // keystore.properties, with environment variables taking precedence.
+        // Local signing uses SIGNING_* variables ahead of keystore.properties.
+        // CI signs the unsigned APK separately, outside Gradle.
         // Without a storeFile the release APK is left unsigned. Once a storeFile
         // is given, the file and the other values are required.
         val storeFile = signingValue("storeFile", "SIGNING_STORE_FILE")

@@ -1,0 +1,26 @@
+name: Set up Android
+description: Install the pinned JDK and Android SDK packages for Gradle
+inputs:
+  cache:
+    description: Dependency cache for setup-java (checks only)
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: '17.0.21'
+        cache: ${{ inputs.cache }}
+
+    - name: Install Android SDK packages
+      shell: bash
+      env:
+        BUILD_TOOLS: 37.0.0
+        PLATFORM: android-37.2
+      run: |
+        set -euo pipefail
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        (yes || true) | "$sdkmanager" --licenses >/dev/null
+        "$sdkmanager" --install "build-tools;$BUILD_TOOLS" "platforms;$PLATFORM"
